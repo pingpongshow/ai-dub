@@ -1231,6 +1231,39 @@ def lyrics_check(job: Job, llm: "LLM", lines: list[L.Line], cues: list) -> int:
     return len(sure) + sung
 
 
+def draft(job: Job, lines: list[L.Line]) -> int:
+    """A first English for every line to dub, shown under it on the review screen when the
+    film has no English subtitles (else the review shows only the original language). One
+    pass, as translation's first: the translation after the review, with its speakers and
+    choices, is the one voiced (its prompts the same where nothing changed, so cached)."""
+    prof: Profile = job.profile
+    windows = job.get("line_windows") or [0] * len(lines)
+    lang = job["subtitles"].get("source_language", "")
+    rate = float(job.cfg.get("translate.syllables_per_second", 4.3))
+    names = {cid: ch["name"] for cid, ch in prof.characters.items()}
+    batches = _batches(lines, windows)
+    if not batches:
+        return 0
+    rate_or_free = None if free_timing(job) else rate
+    ctxs = [_context_block(prof, {l.character for l in b}, lang) for b in batches]
+    prevs = [batches[bi - 1][-4:] if bi else [] for bi in range(len(batches))]
+    with LLM(job) as llm:
+        replies = llm.chat_many([translate_prompt(b, p, c, rate_or_free, names) for b, p, c in zip(batches, prevs, ctxs)])
+    n = 0
+    for b, reply in zip(batches, replies):
+        try:
+            got = _collect(reply, {l.id for l in b})
+        except Exception:
+            continue
+        for ln in b:
+            if got.get(ln.id, {}).get("en"):
+                ln.en_draft = got[ln.id]["en"]
+                n += 1
+    job.qc["draft_english"] = n
+    job.status(f"draft English for {n} lines, to read on the review screen")
+    return n
+
+
 def run(job: Job) -> None:
     prof: Profile = job.profile
     lines = L.load(job.path("lines.json"))

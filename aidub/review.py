@@ -225,9 +225,27 @@ def run(job: Job) -> None:
     job.qc["review"] = {"flags": len(flags), "mode": m}
     if m == "always" or (m == "unsure" and flags):
         job.status("preparing the review screen")
+        draft_english(job, lines)
         build_media(job.work, job.state["data"], job.status)
         raise Paused(f"waiting for review: {len(flags)} to check" if flags else "waiting for review")
     job.status(f"no review needed ({len(flags)} to check, review {m})")
+
+
+def draft_english(job: Job, lines: list[L.Line]) -> int:
+    """With no English subtitles the review would show only the original language: a first
+    translation goes under each line (the one voiced comes after the review)."""
+    from . import translate
+    if job["subtitles"].get("english") or any(l.english_ref for l in lines) or any(l.en_draft for l in lines) \
+            or not job.cfg.get("review.draft_english", True):
+        return 0
+    try:
+        n = translate.draft(job, lines)
+    except Exception as exc:  # the review still opens, without it
+        job.log(f"no draft English for the review: {exc}")
+        return 0
+    L.save(lines, job.path("lines.json"))
+    shutil.copyfile(job.path("lines.json"), folder(job.work) / BASE)
+    return n
 
 
 # What needs a look ---------------------------------------------------------------------------
@@ -641,7 +659,7 @@ def view(cfg, row: dict, prof) -> dict:
                       "text": q.text or q.raw.replace("\n", " "), "kind": q.kind, "italic": q.style == "italic"}
                      for q in cues],
             "lines": [{"id": ln.id, "start": round(ln.start, 2), "end": round(ln.end, 2), "kind": ln.kind,
-                       "character": ln.character, "english": ln.english_ref, "source": ln.source_text,
+                       "character": ln.character, "english": ln.english_ref, "draft": ln.en_draft, "source": ln.source_text,
                        "sung": ln.sung, "voice_note": ln.voice_note, "kept_why": ln.kept_why, "decided": ln.decided,
                        "fallback": ln.fallback if redub else "", "en": ln.en if redub else "",
                        "outcome": outcome(ln) if redub else "", "unclear": ln.check_note if redub else ""}
@@ -776,6 +794,10 @@ def _vtt(work: Path, data: dict) -> None:
         text = (q.raw or q.text).strip()
         if text:
             rows += [f"{_ts(q.start)} --> {_ts(q.end)}", text.replace("\\N", "\n"), ""]
+    if not cues and (work / "lines.json").exists():  # no English subtitles: the draft English
+        for ln in L.load(work / "lines.json"):
+            if ln.en_draft and ln.kind == L.SPEECH:
+                rows += [f"{_ts(ln.start)} --> {_ts(max(ln.end, ln.start + 1.0))}", ln.en_draft, ""]
     (d / "subs.en.vtt").write_text("\n".join(rows), encoding="utf-8")
     rows = ["WEBVTT", ""]
     if (work / "lines.json").exists():

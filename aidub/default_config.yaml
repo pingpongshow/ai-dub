@@ -114,6 +114,7 @@ voice:
 review:
   mode: unsure              # pause a job before translating for the review screen: off | unsure (only when
                             # something needs a look) | always; per show on its profile, per job when adding it
+  draft_english: true       # with no English subtitles, a first translation under each line on the review screen
 
 songs:                      # songs keep the original voice; never translated
   detect_by_pitch: true     # held notes over music (FCPE pitch of the dialogue); subtitled ones get a lyrics check

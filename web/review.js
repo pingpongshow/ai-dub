@@ -326,7 +326,7 @@ function rvShell() {
         <div class="rv-video">
           <video id="rvv" preload="auto" playsinline crossorigin="anonymous">
             <track kind="subtitles" srclang="en" label="English" src="${base}subs.en.vtt" default>
-            <track kind="subtitles" srclang="ja" label="Japanese" src="${base}subs.ja.vtt">
+            <track kind="subtitles" srclang="ja" label="${esc(rvLangName())}" src="${base}subs.ja.vtt">
           </video>
           <div class="tag" id="rvTag"></div>
           <div class="wait" id="rvWait" hidden></div>
@@ -342,7 +342,7 @@ function rvShell() {
           <span class="muted small">Hear</span>
           <div class="seg" id="rvHear">${d.redub ? `<button data-v="dub">Dub</button>` : ""}<button data-v="orig" class="on">Original</button><button data-v="voices">Voices only</button><button data-v="music">Music only</button></div>
           <div class="seg" id="rvRate"><button data-v="0.75">0.75×</button><button data-v="1" class="on">1×</button><button data-v="1.5">1.5×</button></div>
-          <div class="seg" id="rvSubs"><button data-v="en" class="on">English subs</button><button data-v="both">+ Japanese</button><button data-v="none">Off</button></div>
+          <div class="seg" id="rvSubs"><button data-v="en" class="on">English subs</button><button data-v="both">+ ${esc(rvLangName())}</button><button data-v="none">Off</button></div>
         </div>
       </div>
       <div class="rv-right">
@@ -730,18 +730,26 @@ function rvSubRows() {
     const saidText = said.map((l) => l.en).filter(Boolean).join(" ");
     const dubSays = said.length ? `<span class="said ${saidCls}">${saidCls === "japanese" ? "Left in Japanese" : `🔊 ${esc(saidText)}`}</span>` : "";
     const shut = rvSpanLocked(c.start, c.end), ed = d.editable && !shut;
+    // No English subtitles: a first translation under each line (the one voiced comes after the review).
+    const draft = !c.cue && !RV.data.redub && ln && ln.draft && ln.kind === "speech"
+      ? `<span class="draft" title="A first translation; the dub's is made after the review, with your changes">${esc(ln.draft)}</span>` : "";
     const change = ed && d.redo_lines ? said.filter((l) => !rvLineLocked(l)).map((l) => rvEnglishHere(l)).join("") : "";
     const why = ln ? `<span class="why"><button class="who" data-line="${ln.id}" title="${RV.data.editable ? "Change whose voice says this line" : "Speakers can't be changed right now"}"><span class="vdot" style="background:${rvColor(who)}"></span>${esc(whoLabel(who))}${RV.data.editable ? ` <span class="faint">▾</span>` : ""}</button>
       ${ln.kept_why && ln.kind === "song" ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
       ${ln.voice_note === "moved by pitch" ? `<span>· moved by pitch</span>` : ""}
       ${ln.fallback && ln.kind === "speech" ? `<span style="color:var(--bad)" title="${esc(ln.fallback)}">· left in Japanese in the dub</span>` : ""}</span>` : "";
     return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
-      <span class="t">${fmtT(c.start, false)}${shut ? `<span class="lk" title="Reviewed: locked">🔒</span>` : ""}</span><div class="x">${text}${dubSays}${change}${why}</div>
+      <span class="t">${fmtT(c.start, false)}${shut ? `<span class="lk" title="Reviewed: locked">🔒</span>` : ""}</span><div class="x">${text}${draft}${dubSays}${change}${why}</div>
       ${c.cue && ed ? `<button class="chip ${cls}" data-cycle="${esc(c.key)}" title="Click: keep original / dub / Ai Dub decides">${esc(label)}</button>`
         : `<span class="chip ${cls}">${esc(label)}</span>`}</div>`;
   }).join("");
 }
 // Changing what a dubbed line says, right in the list: the English to voice, then Redo voices it.
+// The film's own language by name ("Korean"), for the subtitle switch.
+function rvLangName() {
+  const code = ((RV.data && RV.data.subtitles) || {}).source_language || "ja";
+  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code; } catch (e) { return code; }
+}
 function rvEnglishHere(l) {
   const pending = RV.redo[l.id];
   if (RV.editing === l.id) {

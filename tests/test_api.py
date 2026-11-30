@@ -598,3 +598,18 @@ def test_english_you_wrote_is_voiced_even_when_no_take_passes(client, cfg, media
     assert ln.take and not ln.fallback and speak.USER_DOUBT in ln.check_note
     flags = c.get(f"/api/jobs/{jid}/verify").json()
     assert "Your English may not have come out right" in json.dumps(flags)
+
+
+def test_with_no_english_subtitles_the_review_shows_a_draft_english(client, cfg, media_root):
+    # The Old Woman with the Knife: the review showed only Korean, the English came after it.
+    from aidub import jobs as J
+    c, svc = client
+    ep = synth.episode(media_root / "Draft Show - S01E01.mkv")
+    jid = c.post("/api/jobs", json={"paths": [str(ep)], "review": "always"}).json()["added"][0]
+    svc.run_one(svc.store.next_queued())
+    assert svc.store.get(jid)["status"] == J.REVIEW
+    r = c.get(f"/api/jobs/{jid}/review").json()
+    speech = [l for l in r["lines"] if l["kind"] == "speech"]
+    assert speech and all(l["draft"] for l in speech) and not any(l["english"] for l in speech)
+    vtt = (cfg.work / f"job-{jid}" / "review" / "subs.en.vtt").read_text()
+    assert speech[0]["draft"] in vtt
