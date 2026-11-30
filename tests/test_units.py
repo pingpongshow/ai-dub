@@ -2470,7 +2470,7 @@ def test_a_short_line_that_says_words_is_speech():
     assert not says_words("아.", "ko", 0.7) and not says_words("아이고", "ko", 0.3) and not says_words("응", "ko", 0.3)
     assert not says_words("はい", "ja", 0.3) and says_words("なんで", "ja", 0.3)
     assert not says_words("Well", "en", 0.2) and says_words("Oh no", "en", 0.3)
-    assert not says_words("그냥 진짜", "ko", 0.1)  # a click recognition made words of
+    assert says_words("참았어", "ko", 0.08) and says_words("대모님이", "ko", 0.0)  # the aligner's times collapsed
 
 
 def test_chunks_heard_as_another_language_are_heard_again_in_the_films():

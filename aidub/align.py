@@ -121,7 +121,6 @@ def is_interjection(text: str, lang: str) -> bool:
     return False
 
 
-SLIVER_S = 0.15   # under this, even words are a sliver (a click recognition made a word of)
 _HANGUL = re.compile(r"[\uac00-\ud7af]")
 _HAN = re.compile(r"[\u3400-\u9fff]")
 _KANA = re.compile(r"[\u3040-\u30ff]")
@@ -130,8 +129,10 @@ _KANA = re.compile(r"[\u3040-\u30ff]")
 def says_words(text: str, lang: str, dur: float) -> bool:
     """A line timed under MIN_LINE_S that still says something: recognition's word times for
     Korean run about half the voice (0.39 s lines in 0.7 s turns), and 126 lines of The Old
-    Woman with the Knife (그냥 진짜, 얼레짐 봤다고, 칠칠마기) were kept as sounds so."""
-    if dur < SLIVER_S or is_interjection(text, lang):
+    Woman with the Knife (그냥 진짜, 얼레짐 봤다고, 칠칠마기) were kept as sounds so. Its
+    aligner gave some real words no time at all (참았어 at 0.08 s, 대모님이 at 0 s), so the
+    time says nothing either way."""
+    if is_interjection(text, lang):
         return False
     hangul, han, kana = len(_HANGUL.findall(text)), len(_HAN.findall(text)), len(_KANA.findall(text))
     if hangul or han or kana:
