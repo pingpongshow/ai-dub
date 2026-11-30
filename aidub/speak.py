@@ -751,6 +751,7 @@ def _passes(s: dict, cfg) -> bool:
 
 UNCLEAR = "voiced with one word unclear"
 VOICE_DOUBT = "the voice may not sound like this character"
+USER_DOUBT = "your English, voiced though no take passed the check"
 CLEAR_WER = 0.05
 FIT_FILES = (("fit1_0.wav", "en"), ("fit0_0.wav", "en"), ("short_0.wav", "en_short"), ("shortfit_0.wav", "en_short"))
 
@@ -855,6 +856,13 @@ def run_check(job: Job) -> None:
             ln.take, ln.fallback = best, ""
             note = VOICE_DOUBT if mine[best].get("wer", 1) <= CLEAR_WER and not mine[best].get("missed") else \
                 f"{UNCLEAR}: “{', '.join(mine[best].get('missed', [])) or '?'}” (heard “{mine[best].get('heard', '')}”)"
+            ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
+            rescued += 1
+        elif ln.en_from == "user":
+            # English the user wrote is what they asked to hear: their best take, flagged, not the
+            # original ("You've got a guest!" at 11:37 of Woman in the Dunes stayed in Japanese).
+            ln.take, ln.fallback = best, ""
+            note = f"{USER_DOUBT} (heard “{mine[best].get('heard', '')}”)"
             ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
             rescued += 1
         else:

@@ -578,3 +578,23 @@ def test_a_character_set_to_the_other_gender_gets_a_new_house_voice(client):
     p2.save()
     c.post("/api/profiles/dunes/characters/c8", json={"action": "set", "gender": "male"})
     assert svc.profiles.get("dunes").characters["c8"]["house"] == {"file": "house/c8-2.wav"}
+
+
+def test_english_you_wrote_is_voiced_even_when_no_take_passes(client, cfg, media_root, monkeypatch):
+    # "You've got a guest!" (Woman in the Dunes 11:37) failed every take and stayed in Japanese.
+    import json
+    from aidub import jobs as J, lines as L, speak
+    c, svc = client
+    ep = synth.episode(media_root / "Mine Show - S01E01.mkv")
+    jid = c.post("/api/jobs", json={"paths": [str(ep)], "review": "off"}).json()["added"][0]
+    svc.run_one(svc.store.next_queued())
+    one = [ln for ln in c.get(f"/api/jobs/{jid}/review").json()["lines"] if ln["kind"] == "speech" and ln["en"]][0]
+    monkeypatch.setenv("FAKE_TTS_GARBLE", "all")
+    cfg.data["speak"]["retake_rounds"] = 0
+    assert c.post(f"/api/jobs/{jid}/lines/redo", json={"lines": {str(one["id"]): {"en": "You've got a guest!"}}}).status_code == 200
+    svc.run_one(svc.store.next_queued())
+    assert svc.store.get(jid)["status"] == J.DONE
+    ln = {l.id: l for l in L.load(cfg.work / f"job-{jid}" / "lines.json")}[one["id"]]
+    assert ln.take and not ln.fallback and speak.USER_DOUBT in ln.check_note
+    flags = c.get(f"/api/jobs/{jid}/verify").json()
+    assert "Your English may not have come out right" in json.dumps(flags)

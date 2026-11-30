@@ -217,7 +217,9 @@ def tts_ops():
             Path(it["out"]).parent.mkdir(parents=True, exist_ok=True)
             sf.write(it["out"], y, sr)
             # FAKE_TTS_GARBLE: every first take comes out as mumbling (heard back as nothing like the line)
-            garbled = os.environ.get("FAKE_TTS_GARBLE") and Path(it["out"]).name == "take_0.wav"
+            # (FAKE_TTS_GARBLE=all: every take)
+            garbled = os.environ.get("FAKE_TTS_GARBLE") == "all" or (os.environ.get("FAKE_TTS_GARBLE")
+                                                                    and Path(it["out"]).name == "take_0.wav")
             Path(it["out"] + ".json").write_text(json.dumps({"text": "mm hmm mm" if garbled else it["text"]}))
             done.append(it["out"])
         return {"done": done}

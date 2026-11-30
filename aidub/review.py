@@ -498,12 +498,12 @@ def user_english(d: dict) -> dict[int, str]:
 
 def outcome(ln: L.Line) -> str:
     """What a finished dub did with a line, for the review page's result lane."""
-    from .speak import UNCLEAR
+    from .speak import UNCLEAR, USER_DOUBT
     if ln.kind != L.SPEECH:
         return "kept" if ln.kind in (L.SONG, L.ENGLISH) else ""
     if ln.fallback:
         return "japanese"
-    return "unclear" if UNCLEAR in ln.check_note else "dubbed"
+    return "unclear" if UNCLEAR in ln.check_note or USER_DOUBT in ln.check_note else "dubbed"
 
 
 def line_as_ref(work: Path, prof, ln: L.Line, cid: str) -> str:

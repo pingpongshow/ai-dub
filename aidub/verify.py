@@ -21,7 +21,7 @@ from pathlib import Path
 from . import lines as L
 from . import corrections, media, originals, review
 from .jobs import Store
-from .speak import UNCLEAR, VOICE_DOUBT
+from .speak import UNCLEAR, USER_DOUBT, VOICE_DOUBT
 
 MEDIA = {"preview.mp4": "video/mp4", "dub.m4a": "audio/mp4", "subs.en.vtt": "text/vtt"}
 LATE_S = 0.5
@@ -138,6 +138,9 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
             continue
         if ln.fallback:
             out.append({"t": ln.start, "kind": "kept", "group": CHECK, "title": "Left in Japanese", "detail": f"“{ln.en[:60]}”: {ln.fallback}" if ln.en else ln.fallback, "line": ln.id})
+        elif USER_DOUBT in ln.check_note:
+            out.append({"t": ln.start, "kind": "unclear", "group": CHECK, "title": "Your English may not have come out right",
+                        "line": ln.id, "detail": f"“{ln.en[:60]}”: " + ln.check_note.split(USER_DOUBT, 1)[-1].strip()})
         elif UNCLEAR in ln.check_note:
             out.append({"t": ln.start, "kind": "unclear", "group": CHECK, "title": "One word may be unclear", "line": ln.id,
                         "detail": f"“{ln.en[:60]}”: " + ln.check_note.split(UNCLEAR + ": ", 1)[-1]})
@@ -159,7 +162,7 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
             out.append({"t": ln.start, "kind": "fast", "group": NOTES, "title": f"Played {tempo:.2f} times as fast", "line": ln.id,
                         "detail": f"“{ln.en[:60]}”"})
         for note in (ln.check_note or "").split("; "):
-            if note and UNCLEAR not in note and VOICE_DOUBT not in note and note != ln.fallback:
+            if note and UNCLEAR not in note and VOICE_DOUBT not in note and USER_DOUBT not in note and note != ln.fallback:
                 out.append({"t": ln.start, "kind": "note", "group": NOTES, "title": note[:1].upper() + note[1:], "line": ln.id,
                             "detail": f"“{ln.en[:60]}”" + (f" under “{ln.source_text[:30]}”" if ln.source_text else "")})
         if ln.voice_note.startswith("own line as reference ("):
