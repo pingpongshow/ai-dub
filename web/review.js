@@ -732,7 +732,8 @@ function rvSubRows() {
     const shut = rvSpanLocked(c.start, c.end), ed = d.editable && !shut;
     // No English subtitles: a first translation under each line (the one voiced comes after the review).
     const draft = !c.cue && !RV.data.redub && ln && ln.draft && ln.kind === "speech"
-      ? `<span class="draft" title="A first translation; the dub's is made after the review, with your changes">${esc(ln.draft)}</span>` : "";
+      ? `<span class="draft ${ln.doubt ? "doubt" : ""}" title="A first translation; the dub's is made after the review, with your changes">${esc(ln.draft)}${ln.doubt ? ` <b>⚠ ${esc(ln.doubt)}</b>` : ""}</span>`
+      : !c.cue && !RV.data.redub && ln && ln.doubt && ln.kind === "speech" ? `<span class="draft doubt"><b>⚠ ${esc(ln.doubt)}</b></span>` : "";
     const change = ed && d.redo_lines ? said.filter((l) => !rvLineLocked(l)).map((l) => rvEnglishHere(l)).join("") : "";
     const why = ln ? `<span class="why"><button class="who" data-line="${ln.id}" title="${RV.data.editable ? "Change whose voice says this line" : "Speakers can't be changed right now"}"><span class="vdot" style="background:${rvColor(who)}"></span>${esc(whoLabel(who))}${RV.data.editable ? ` <span class="faint">▾</span>` : ""}</button>
       ${ln.kept_why && ln.kind === "song" ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
@@ -1055,7 +1056,7 @@ function rvGoFlag(i) {
   const here = f.lines.map((id) => RV.data.lines.find((l) => l.id === id)).filter(Boolean)
     .find((l) => overlap(l.start, l.end, f.start - 0.05, f.end + 0.05) > 0);
   const lineId = here ? here.id : f.lines[0];
-  RV.sel = (f.kind === "voice" || f.kind === "nosub") && f.lines.length ? { type: "line", id: lineId }
+  RV.sel = (f.kind === "voice" || f.kind === "nosub" || f.kind === "heard") && f.lines.length ? { type: "line", id: lineId }
     : reg ? { type: "region", id: reg.id } : cue ? { type: "cue", id: cue.key }
     : f.lines.length ? { type: "line", id: lineId } : { type: "flag", id: i };
   RV.selFlag = i;

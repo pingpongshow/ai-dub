@@ -198,6 +198,8 @@ def llm_ops():
                 items = [(i, 5) for i in re.findall(r'"id":\s*(\d+)', user)]
             lines = [{"id": int(i), "en": " ".join(["word"] * int(n)),
                       "short": " ".join(["word"] * max(1, int(int(n) * 0.75)))} for i, n in items]
+            if os.environ.get("FAKE_LLM_MISHEARD") and lines:  # the first line's words made no sense
+                lines[0]["misheard"] = True
             outs.append("```json\n" + json.dumps({"lines": lines}) + "\n```")
         return {"outputs": outs}
     return {"chat": chat}

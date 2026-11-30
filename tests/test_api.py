@@ -600,9 +600,10 @@ def test_english_you_wrote_is_voiced_even_when_no_take_passes(client, cfg, media
     assert "Your English may not have come out right" in json.dumps(flags)
 
 
-def test_with_no_english_subtitles_the_review_shows_a_draft_english(client, cfg, media_root):
+def test_with_no_english_subtitles_the_review_shows_a_draft_english(client, cfg, media_root, monkeypatch):
     # The Old Woman with the Knife: the review showed only Korean, the English came after it.
-    from aidub import jobs as J
+    from aidub import jobs as J, translate
+    monkeypatch.setenv("FAKE_LLM_MISHEARD", "1")
     c, svc = client
     ep = synth.episode(media_root / "Draft Show - S01E01.mkv")
     jid = c.post("/api/jobs", json={"paths": [str(ep)], "review": "always"}).json()["added"][0]
@@ -613,3 +614,8 @@ def test_with_no_english_subtitles_the_review_shows_a_draft_english(client, cfg,
     assert speech and all(l["draft"] for l in speech) and not any(l["english"] for l in speech)
     vtt = (cfg.work / f"job-{jid}" / "review" / "subs.en.vtt").read_text()
     assert speech[0]["draft"] in vtt
+    # A line whose words made no sense to the translator (칠칠마기 → "Chilchimagi") is flagged.
+    doubted = [l for l in speech if l["doubt"]]
+    assert doubted and all(l["doubt"] == translate.MISHEARD for l in doubted)
+    heard = [f for f in r["flags"] if f["kind"] == "heard"]
+    assert heard and set(heard[0]["lines"]) <= {l["id"] for l in doubted}

@@ -225,7 +225,9 @@ def run(job: Job) -> None:
     job.qc["review"] = {"flags": len(flags), "mode": m}
     if m == "always" or (m == "unsure" and flags):
         job.status("preparing the review screen")
-        draft_english(job, lines)
+        if draft_english(job, lines):
+            flags = needs_look(job, lines)  # now with the drafts' doubts
+            job.qc["review"]["flags"] = len(flags)
         build_media(job.work, job.state["data"], job.status)
         raise Paused(f"waiting for review: {len(flags)} to check" if flags else "waiting for review")
     job.status(f"no review needed ({len(flags)} to check, review {m})")
@@ -285,6 +287,10 @@ def needs_look(job, lines: list[L.Line]) -> list[dict]:
         if ln.voice_note == "moved by pitch":
             add("voice", ln, "Moved to another voice", "Pitch put this short line far from its speaker's usual voice.",
                 [ln.id])
+        if ln.kind == L.SPEECH and ln.en_doubt and ln.decided != "keep":
+            add("heard", ln, "Draft English may be wrong",
+                f"“{ln.source_text[:40]}” → “{ln.en_draft[:60]}”: {ln.en_doubt}. "
+                "Keep it as the original, or let it be dubbed (it is translated again after the review).", [ln.id])
     borrowed: dict[str, L.Line] = {}
     for ln in lines:
         if ln.kind == L.SPEECH and (ln.voice_note.startswith("voice of") or ln.voice_note.startswith("generic voice")):
@@ -359,7 +365,7 @@ def needs_look(job, lines: list[L.Line]) -> list[dict]:
     merged: list[dict] = []
     for f in out:
         last = merged[-1] if merged else None
-        if last and last["kind"] == f["kind"] and f["kind"] in ("song", "lyrics", "voice", "edge", "nosub") \
+        if last and last["kind"] == f["kind"] and f["kind"] in ("song", "lyrics", "voice", "edge", "nosub", "heard") \
                 and last["title"] == f["title"] and f["start"] - last["end"] <= FLAG_GAP_S:
             last["end"] = max(last["end"], f["end"])
             last["lines"] = sorted(set(last["lines"]) | set(f["lines"]))
@@ -659,7 +665,8 @@ def view(cfg, row: dict, prof) -> dict:
                       "text": q.text or q.raw.replace("\n", " "), "kind": q.kind, "italic": q.style == "italic"}
                      for q in cues],
             "lines": [{"id": ln.id, "start": round(ln.start, 2), "end": round(ln.end, 2), "kind": ln.kind,
-                       "character": ln.character, "english": ln.english_ref, "draft": ln.en_draft, "source": ln.source_text,
+                       "character": ln.character, "english": ln.english_ref, "draft": ln.en_draft, "doubt": ln.en_doubt,
+                       "source": ln.source_text,
                        "sung": ln.sung, "voice_note": ln.voice_note, "kept_why": ln.kept_why, "decided": ln.decided,
                        "fallback": ln.fallback if redub else "", "en": ln.en if redub else "",
                        "outcome": outcome(ln) if redub else "", "unclear": ln.check_note if redub else ""}

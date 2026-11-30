@@ -660,6 +660,12 @@ LEAD_NOTE = ("Lines with \"subtitle\" are subtitle-led: it is the human English 
              "source text instead. ")
 
 
+MISHEARD_NOTE = ('Add "misheard": true to a line whose source text makes no sense as said there (not real words, '
+                 'or words that fit nothing around them): speech recognition likely misheard it. Leave it out otherwise.')
+MISHEARD = "the original words may be misheard: listen to check"
+NO_DRAFT = "no English came back for this line"
+
+
 def translate_prompt(batch: list[L.Line], prev: list[L.Line], ctx: str, rate: float | None, names: dict,
                      lead_by: str = "audio") -> list[dict]:
     """rate None: free timing (no length to fit)."""
@@ -689,7 +695,7 @@ def translate_prompt(batch: list[L.Line], prev: list[L.Line], ctx: str, rate: fl
             'Return {"lines": [{"id": <id>, "en": "<dub line>", "short": "<shorter alternative, about 75% '
             'of the syllables>"' + (', "subtitle_ok": <true|false, for lines with subtitle>'
                                      if any("subtitle" in d for d in items) else "") +
-            '}]} with one entry per id.')
+            '}]} with one entry per id. ' + MISHEARD_NOTE)
     return [{"role": "system", "content": SYSTEM if rate is not None else SYSTEM_FREE},
             {"role": "user", "content": user}]
 
@@ -852,7 +858,7 @@ def _collect(reply: str, ids: set[int] | None = None) -> dict[int, dict]:
             out[lid] = {"en": _str(item.get("en")), "short": _str(item.get("short")),
                         "subtitle_ok": item.get("subtitle_ok") is True,
                         "from_subtitle": item.get("from_subtitle") is True,
-                        "matches": item.get("matches")}
+                        "matches": item.get("matches"), "misheard": item.get("misheard") is True}
         except (KeyError, ValueError, TypeError):
             continue
     return out
@@ -1259,7 +1265,13 @@ def draft(job: Job, lines: list[L.Line]) -> int:
             if got.get(ln.id, {}).get("en"):
                 ln.en_draft = got[ln.id]["en"]
                 n += 1
+            ln.en_doubt = NO_DRAFT if not ln.en_draft else MISHEARD if got[ln.id].get("misheard") else ""
+    for b in batches:  # a reply that couldn't be read at all
+        for ln in b:
+            if not ln.en_draft:
+                ln.en_doubt = NO_DRAFT
     job.qc["draft_english"] = n
+    job.qc["draft_doubts"] = sum(1 for b in batches for ln in b if ln.en_doubt)
     job.status(f"draft English for {n} lines, to read on the review screen")
     return n
 
@@ -1419,6 +1431,10 @@ def run(job: Job) -> None:
             if k in by_id:
                 by_id[k].en = v["en"]
                 by_id[k].en_short = v.get("short", "")
+        for k, v in drafts.items():  # the translator found the words made no sense: worth a listen
+            if k in by_id and v.get("misheard") and MISHEARD not in by_id[k].check_note:
+                ln = by_id[k]
+                ln.check_note = f"{ln.check_note}; {MISHEARD}" if ln.check_note else MISHEARD
         # English the user wrote on the review page wins over any translation.
         from .review import load_decisions, user_english
         for k, text in user_english(load_decisions(job.work)).items():
