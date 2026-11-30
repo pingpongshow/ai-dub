@@ -45,6 +45,51 @@ SENSEVOICE_TO_VECTOR = {"HAPPY": "happy", "ANGRY": "angry", "SAD": "sad", "FEARF
                         "DISGUSTED": "disgusted", "SURPRISED": "surprised", "NEUTRAL": "calm"}
 
 
+RAISED = {"ANGRY", "SURPRISED", "FEARFUL", "DISGUSTED", "HAPPY"}  # said louder than a speaker's usual
+
+
+def usual_db(lines: list[L.Line]) -> dict[str, float]:
+    """Each speaker's usual level (median over their speech lines); "" is the film's."""
+    by: dict[str, list[float]] = {}
+    for l in lines:
+        if l.kind == L.SPEECH and l.loudness_db is not None:
+            by.setdefault(l.character or l.speaker or "", []).append(l.loudness_db)
+            by.setdefault("", []).append(l.loudness_db)
+    film = by.get("", [])
+    return {k: float(np.median(v if len(v) >= 3 else film)) for k, v in by.items() if film}
+
+
+def direction(ln: L.Line, usual: dict[str, float], lift_db: float = 3.0) -> str:
+    """The emotion a line is said with, only where its sound bears it out. The tagger's word
+    alone is often wrong: 辺鄙な田舎で珍しいでしょ ("That's what we use out here in the
+    boonies", Woman in the Dunes 11:58), said quietly and calmly, was tagged ANGRY, and the
+    dub shouted it. An angry, surprised, afraid, disgusted or excited line is said at least
+    lift_db louder than the speaker's usual; a sad one no louder."""
+    e = (ln.emotion or "").upper().strip("<|>")
+    if e in ("", "NEUTRAL", "EMO_UNKNOWN"):
+        return "NEUTRAL" if e == "NEUTRAL" else ""
+    u = usual.get(ln.character or ln.speaker or "", usual.get(""))
+    if u is None or ln.loudness_db is None:
+        return "" if e in RAISED else e
+    lift = ln.loudness_db - u
+    if e in RAISED:
+        return e if lift >= lift_db else ""
+    return e if lift <= 0 else ""
+
+
+def _direction(job: Job, ln: L.Line) -> str:
+    usual = getattr(job, "_usual_db", None)
+    if usual is None:
+        path = job.path("lines.json")
+        usual = usual_db(L.load(path)) if path.exists() else {}
+        try:
+            job._usual_db = usual
+        except AttributeError:
+            pass
+    lift = job.cfg.get("speak.emotion_lift_db")
+    return direction(ln, usual, float(3.0 if lift in (None, "") else lift))
+
+
 def emo_vector(tag: str, strength: float = 0.7) -> list[float] | None:
     name = SENSEVOICE_TO_VECTOR.get((tag or "").upper().strip("<|>"))
     if not name:
@@ -448,14 +493,15 @@ def _requests(job: Job, ln: L.Line, text: str, takes: int, tag: str, dlg, sr, fa
     if ln.voice_note.startswith("house voice") and ref == ln.voice:
         req_base["speaker_text"] = house.sample_text(job, ref)  # the words the voice file says
     if caps.get("emotion_tags"):
-        if ln.emotion:
-            req_base["emotion"] = ln.emotion  # said as a direction ([angry])
+        emo = _direction(job, ln)
+        if emo:
+            req_base["emotion"] = emo  # said as a direction ([angry])
     elif caps.get("emotion_ref", True) and ln.duration >= min_emo and not ln.overlap:
         req_base["emotion_ref"] = str(orig)
         alpha = job.cfg.get("voice.house.emo_alpha") if ln.voice_note.startswith("house voice") else None
         req_base["emo_alpha"] = float(alpha if alpha not in (None, "") else job.cfg.get("speak.emo_alpha", 0.6))
     else:
-        vec = emo_vector(ln.emotion)
+        vec = emo_vector(_direction(job, ln))
         if vec and caps.get("emotion_vector", True):
             req_base["emo_vector"] = vec
     if factor is not None:

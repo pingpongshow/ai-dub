@@ -2435,3 +2435,29 @@ def test_a_line_with_no_speaker_is_voiced_in_the_gender_it_sounds():
     assert house._gender_by_pitch(p, Line(id=2, start=2.0, end=3.0)) == "female"
     assert house._gender_by_pitch(p, Line(id=3, start=4.0, end=5.0)) == ""   # nothing voiced: not guessed
     assert house._gender_by_pitch(None, Line(id=4, start=0.0, end=1.0)) == ""
+
+
+def test_an_emotion_is_said_only_where_the_line_sounds_it():
+    from aidub import speak as S
+    ln = lambda i, emo, db, c="c7": L.Line(id=i, start=i, end=i + 1, source_text="x", character=c, emotion=emo, loudness_db=db)
+    lines = [ln(1, "", -30.0), ln(2, "", -31.0), ln(3, "", -29.0)]
+    usual = S.usual_db(lines)
+    # 11:58 of Woman in the Dunes: quiet and calm, tagged ANGRY, and shouted by the dub.
+    assert S.direction(ln(4, "ANGRY", -31.0), usual) == ""
+    assert S.direction(ln(5, "ANGRY", -24.0), usual) == "ANGRY"   # a shout
+    assert S.direction(ln(6, "HAPPY", -29.5), usual) == ""
+    assert S.direction(ln(7, "SAD", -38.0), usual) == "SAD"
+    assert S.direction(ln(8, "SAD", -25.0), usual) == ""
+    assert S.direction(ln(9, "NEUTRAL", -30.0), usual) == "NEUTRAL"
+    # A speaker with too few lines of their own is measured against the film.
+    assert S.direction(ln(10, "ANGRY", -25.0, c="c9"), usual) == "ANGRY"
+
+
+def test_an_animal_sound_is_not_a_line():
+    from aidub.align import is_animal_sound
+    assert is_animal_sound("ワンワン", "ja") and is_animal_sound("ニャー", "ja") and is_animal_sound("コケコッコー", "ja")
+    assert is_animal_sound("Woof woof", "en") and is_animal_sound("Bow-wow!", "en") and is_animal_sound("Grrr!", "en")
+    assert not is_animal_sound("ワン", "ja")          # "one"
+    assert not is_animal_sound("ワン、ツー", "ja")
+    assert not is_animal_sound("もー", "ja")          # a person, annoyed
+    assert not is_animal_sound("Oh, woof", "en") and not is_animal_sound("バカ", "ja")

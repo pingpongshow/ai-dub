@@ -85,3 +85,20 @@ def test_a_shout_with_no_pitch_counts_as_voice():
     v = V.Voice.from_signal(x, sr, pitched, hop, [_line(1, 1.6, 2.4, "バカバカしい")])
     assert v.joined(1.6, 2.4, 0.0, 9.0) == (1.0, 2.4)
     assert not v.runs(2.9, 3.5)  # quiet and unpitched: not voice
+
+
+def test_a_line_on_a_murmur_takes_the_loud_voice_under_its_subtitle():
+    # Woman in the Dunes 84:40: よっ ("Clear!") was put on a murmur at 5081.2; the shout at
+    # 5080.1, 16 dB louder, played in Japanese.
+    on = np.zeros(1000, bool)
+    db = np.full(1000, -90.0)
+    on[208:240], db[208:240] = True, -24.0   # the shout
+    on[343:364], db[343:364] = True, -41.0   # the murmur the line got
+    v = V.Voice(on, 0.01, db)
+    lines = [_line(1, 3.235, 3.795, "よっ"), _line(2, 4.8, 5.8, "はい")]
+    assert V.retime(FakeJob(), lines, v, cues=[(1.72, 3.8)]) == 1
+    assert (lines[0].start, lines[0].end) == (2.08, 3.795)
+    # Voice as quiet as the line's own is someone else's (or nothing to do with it).
+    db[208:240] = -38.0
+    lines = [_line(1, 3.235, 3.795, "よっ"), _line(2, 4.8, 5.8, "はい")]
+    assert V.retime(FakeJob(), lines, V.Voice(on, 0.01, db), cues=[(1.72, 3.8)]) == 0

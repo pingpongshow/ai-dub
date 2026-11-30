@@ -144,6 +144,8 @@ speak:
   diffusion_steps:          # saved only ~90 s an episode and left more lines in the original (21 vs 13 of 430)
   emo_alpha: 0.6             # how much of the original line's emotion the dub takes (0.6 best in 9 of 14 scenes by ear, 0.35 in 3)
   min_emotion_ref_s: 1.0
+  emotion_lift_db: 3.0       # a line's emotion (as a direction or vector) is used only if its sound bears it out: angry,
+                             # surprised, afraid, disgusted or excited at least this much louder than the speaker's usual, sad no louder
   max_similarity_drop: 0.25 # reject a take this far below the character's median similarity
   min_similarity: 0.10
   max_wer: 0.35

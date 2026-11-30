@@ -29,6 +29,7 @@ import numpy as np
 
 from . import lines as L
 from . import media
+from .align import ANIMAL_SOUND
 from .job import Job, Paused, require_subtitles
 
 MODES = ("off", "unsure", "always")
@@ -410,7 +411,7 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
             if action == "keep" and ln.kind != L.SONG:
                 ln.kind, ln.kept_why, ln.decided = L.SONG, "kept by you", "keep"
                 changed.add(ln.id)
-            elif action == "dub" and ln.kind in DUBBABLE:
+            elif action == "dub" and ln.kind in DUBBABLE and ln.kept_why != ANIMAL_SOUND:
                 ln.kind, ln.kept_why, ln.decided, ln.fallback = L.SPEECH, "", "dub", ""
                 changed.add(ln.id)
             elif action == "dub" and ln.kind == L.SPEECH and ln.decided != "dub":
@@ -432,7 +433,7 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
             if action == "keep" and ln.kind != L.SONG:
                 ln.kind, ln.kept_why, ln.decided = L.SONG, "kept by you", "keep"
                 changed.add(ln.id)
-            elif action == "dub" and ln.kind in DUBBABLE:
+            elif action == "dub" and ln.kind in DUBBABLE and ln.kept_why != ANIMAL_SOUND:
                 ln.kind, ln.kept_why, ln.decided, ln.fallback = L.SPEECH, "", "dub", ""
                 changed.add(ln.id)
             elif action == "dub" and ln.kind == L.SPEECH and ln.decided != "dub":

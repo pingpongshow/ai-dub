@@ -65,6 +65,34 @@ SENTENCE_END = re.compile(r"[。！？!?…]$|[.!?]$")
 
 KATAKANA = re.compile(r"[\u30a0-\u30ff]+")
 
+# Animal sounds, as recognition writes them (katakana: もー in hiragana is a person, annoyed)
+# and as a translation renders them. A bark is not a line: ワンワン at 100:24 of Woman in the
+# Dunes was dubbed "Woof woof" in a woman's voice over the dog.
+ANIMAL_SOUNDS = {
+    "ja": {"ワン", "キャン", "クゥン", "ガルル", "ニャ", "ニャン", "ニャオ", "ミャ", "ミャオ", "モオ", "メエ", "ブヒ",
+           "ヒヒン", "ヒヒヒン", "コケコッコ", "ケロ", "チュン", "ピヨ", "ホホケキョ", "ワオン", "ワオ", "ガオ", "カア"},
+    "en": {"woof", "arf", "ruff", "bark", "yip", "yap", "bowwow", "meow", "miaow", "mew", "purr", "moo", "oink",
+           "baa", "neigh", "quack", "cluck", "caw", "tweet", "chirp", "cockadoodledoo", "ribbit", "hoot", "grr",
+           "squeak", "awoo"},
+}
+ANIMAL_ALONE_NOT = {"ワン", "ワオ"}  # one of these alone is a word ("one", "wow")
+ANIMAL_SOUND = "an animal sound"
+
+
+def is_animal_sound(text: str, lang: str) -> bool:
+    """Everything the line says is an animal's sound (ワンワン, ニャー, "Woof woof!")."""
+    if lang == "en" or not NON_LATIN.search(text or ""):
+        ws = [re.sub(r"(.)\1{2,}", r"\1\1", w) for w in re.findall(r"[a-z]+", re.sub(r"-", "", (text or "").lower()))]
+        ws = [re.sub(r"(.)\1+$", r"\1", w) if w not in ANIMAL_SOUNDS["en"] else w for w in ws]  # "grrr", "baaa"
+        return bool(ws) and all(w in ANIMAL_SOUNDS["en"] for w in ws)
+    if lang != "ja":
+        return False
+    t = re.sub(r"[\s、。,.!?！？…~〜ー・-]", "", text)
+    units = re.findall("|".join(sorted(ANIMAL_SOUNDS["ja"], key=len, reverse=True)), t)
+    if not units or "".join(units) != t:
+        return False
+    return len(units) >= 2 or units[0] not in ANIMAL_ALONE_NOT
+
 
 def _repeats(t: str, most: int = 4) -> tuple[str, int] | None:
     """"うんうんうん" as ("うん", 3): a short unit said over and over."""
@@ -892,6 +920,8 @@ def classify(job: Job, lines: list[L.Line]) -> None:
             ln.kept_why = ("opening or end credits" if _in_ranges(ln.start, ln.end, titles)
                            else "heard as singing" if set(tags) & SINGING_EVENTS else "lyric subtitle")
             ln.kind = L.SONG
+        elif is_animal_sound(ln.source_text, lang) and ln.en_from != "user":
+            ln.kind, ln.kept_why = L.WORDLESS, ANIMAL_SOUND
         elif top_lang == "en" and lang != "en" and ln.duration >= 0.8 and not NON_LATIN.search(ln.source_text):
             ln.kind = L.ENGLISH
         elif (ln.kind == L.SPEECH and ln.music_db >= BACKGROUND_DB

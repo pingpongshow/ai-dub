@@ -12,6 +12,9 @@ then follows the voice as one phrase, not the misplaced words). So does a line f
 than the voice under its own subtitle: recognition sometimes hears only a scrap of what is
 said (そうそう, 0.3 s, under "That reminds me:" with 1.8 s of voice), so the time its text
 needs says nothing; 14 lines of Woman in the Dunes left most of their Japanese playing so.
+And so does a line put on a quiet sound under its subtitle while the loud voice there is
+left out of it: よっ ("Clear!", 84:40) got the murmur at 5081.2, and the shout at 5080.1,
+16 dB louder, played in Japanese before an English that came in a second late.
 extents: how far each dubbed line's voice runs on past its times, joined to it, so the
 original is muted under all of it.
 """
@@ -40,6 +43,8 @@ GAP_S = 0.03           # kept clear of the lines either side
 CUE_REACH_S = 0.3      # a subtitle's voice: inside its times, this far either side
 CUE_SHARE = 0.5        # a line covering under this share of the voice under its own subtitle ...
 CUE_MORE_S = 0.4       # ... and at least this much less of it, is timed from that voice
+CUE_LOUDER_DB = 10.0   # voice under its subtitle, outside a line, this much louder than the line's own ...
+CUE_LOUDER_S = 0.2     # ... and at least this long, is the line's (it holds only a murmur)
 
 _KANA = re.compile(r"[぀-ヿ가-힯]")
 _HAN = re.compile(r"[一-鿿]")
@@ -59,9 +64,10 @@ class Voice:
     """Voiced frames of the dialogue (10 ms): a pitch and a speaking level, or as loud as
     the film's lines usually are at their loudest (the dialogue stem: little else is that loud)."""
 
-    def __init__(self, voiced: np.ndarray, hop: float = 0.01):
+    def __init__(self, voiced: np.ndarray, hop: float = 0.01, db: np.ndarray | None = None):
         self.hop = hop
         self.on = voiced.astype(bool)
+        self.db = db  # each frame's level (dB), when known
 
     @classmethod
     def load(cls, job: Job, lines: list[L.Line]) -> "Voice | None":
@@ -82,7 +88,7 @@ class Voice:
         peaks = [db[int(l.start / hop): max(int(l.start / hop) + 1, int(l.end / hop))].max()
                  for l in lines if l.kind == L.SPEECH and int(l.start / hop) < n]
         usual = float(np.median(peaks)) if peaks else float(np.percentile(db, 90))
-        return cls((pitched[:n] & (db > usual - BELOW_USUAL_DB)) | (db > usual - LOUD_DB), hop)
+        return cls((pitched[:n] & (db > usual - BELOW_USUAL_DB)) | (db > usual - LOUD_DB), hop, db)
 
     def _i(self, t: float) -> int:
         return min(len(self.on), max(0, int(round(t / self.hop))))
@@ -102,6 +108,14 @@ class Voice:
             last = k
         out.append((s * self.hop, (last + 1) * self.hop))
         return out
+
+    def peak(self, a: float, b: float) -> float | None:
+        """The loudest voiced frame in [a, b] (dB), or None."""
+        if self.db is None:
+            return None
+        i, j = self._i(a), self._i(b)
+        on = self.on[i:j]
+        return float(self.db[i:j][on].max()) if on.any() else None
 
     def joined(self, a: float, b: float, floor: float, ceil: float) -> tuple[float, float]:
         """[a, b] widened over voice that runs straight on from it (pauses under BRIDGE_S),
@@ -154,6 +168,16 @@ def _cues(job: Job) -> list[tuple[float, float]]:
         return []
 
 
+def _louder_outside(voice: Voice, ln: L.Line, runs: list[tuple[float, float]]) -> bool:
+    """Voice under the line's own subtitle, outside the line, far louder than its own voice."""
+    out = [(s, e) for s, e in runs if e <= ln.start or s >= ln.end]
+    if sum(e - s for s, e in out) < CUE_LOUDER_S:
+        return False
+    mine = voice.peak(ln.start, ln.end)
+    theirs = max((p for p in (voice.peak(s, e) for s, e in out) if p is not None), default=None)
+    return theirs is not None and (mine is None or theirs - mine >= CUE_LOUDER_DB)
+
+
 def retime(job: Job, lines: list[L.Line], voice: "Voice | None" = None,
            cues: list[tuple[float, float]] | None = None) -> int:
     """Lines timed far too short for what they say, or for the voice under their own subtitle,
@@ -175,7 +199,8 @@ def retime(job: Job, lines: list[L.Line], voice: "Voice | None" = None,
             a, b = own[ln.id]
             runs = voice.runs(max(floor(ln), a - CUE_REACH_S), min(ceil(ln), b + CUE_REACH_S))
             heard = sum(e - s for s, e in runs)
-            if not (ln.duration < CUE_SHARE * heard and heard - ln.duration >= CUE_MORE_S):
+            if not (ln.duration < CUE_SHARE * heard and heard - ln.duration >= CUE_MORE_S
+                    or _louder_outside(voice, ln, runs)):
                 runs = []
         if not runs and ln.id in short:
             runs = voice.runs(max(floor(ln), ln.start - SEARCH_S), min(ceil(ln), ln.end + REACH_S))

@@ -21,6 +21,7 @@ import httpx
 
 from . import lines as L
 from . import media
+from .align import ANIMAL_SOUND, is_animal_sound
 from .job import Job
 from .profiles import Profile
 from .workers import WorkerError
@@ -1069,7 +1070,7 @@ def subtitled_reactions(lines: list[L.Line], cues: list) -> int:
     speech = [ln for ln in lines if ln.kind == L.SPEECH]
     songs = [ln for ln in lines if ln.kind == L.SONG]
     for ln in lines:
-        if ln.kind not in REACTION_KINDS or ln.decided or ln.duration > REACTION_MAX_S:
+        if ln.kind not in REACTION_KINDS or ln.decided or ln.duration > REACTION_MAX_S or ln.kept_why == ANIMAL_SOUND:
             continue
         if ln.music_db > REACTION_MUSIC_DB:  # no voice to speak over: an on-screen caption ("The Victim - ...")
             continue
@@ -1393,6 +1394,11 @@ def run(job: Job) -> None:
                 ln.en, ln.en_short, ln.en_from, ln.fallback = text, "", "user", ""
                 if ln.kind != L.SPEECH:
                     ln.kind, ln.kept_why, ln.decided = L.SPEECH, "", "dub"
+        for ln in lines:  # "Woof woof": a bark recognition wrote as words
+            if ln.kind == L.SPEECH and ln.en and ln.en_from != "user" and is_animal_sound(ln.en, "en"):
+                ln.kind, ln.kept_why, ln.en, ln.en_short = L.WORDLESS, ANIMAL_SOUND, "", ""
+                ln.check_note = "an animal sound: the original kept"
+                job.log(f"line {ln.id} ({ln.source_text[:20]}): an animal sound, kept")
         if script:
             _check_shorts(job, llm, [l for b in batches for l in b if l.en_short and l.en_short != l.en], lang)
         untranslated = [ln for ln in lines if ln.kind == L.SPEECH and not ln.en and not ln.fallback]
