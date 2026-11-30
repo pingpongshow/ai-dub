@@ -121,6 +121,24 @@ def is_interjection(text: str, lang: str) -> bool:
     return False
 
 
+SLIVER_S = 0.15   # under this, even words are a sliver (a click recognition made a word of)
+_HANGUL = re.compile(r"[\uac00-\ud7af]")
+_HAN = re.compile(r"[\u3400-\u9fff]")
+_KANA = re.compile(r"[\u3040-\u30ff]")
+
+
+def says_words(text: str, lang: str, dur: float) -> bool:
+    """A line timed under MIN_LINE_S that still says something: recognition's word times for
+    Korean run about half the voice (0.39 s lines in 0.7 s turns), and 126 lines of The Old
+    Woman with the Knife (그냥 진짜, 얼레짐 봤다고, 칠칠마기) were kept as sounds so."""
+    if dur < SLIVER_S or is_interjection(text, lang):
+        return False
+    hangul, han, kana = len(_HANGUL.findall(text)), len(_HAN.findall(text)), len(_KANA.findall(text))
+    if hangul or han or kana:
+        return hangul + han >= 2 or kana + 2 * han >= 3
+    return len(re.findall(r"[A-Za-z']+", text)) >= 2
+
+
 def join_words(words: list[dict], lang: str) -> str:
     sep = "" if lang in CJK and lang != "ko" else " "
     return sep.join(w["text"] for w in words).strip()
@@ -413,7 +431,8 @@ def build(job: Job) -> list[L.Line]:
     for sent in sentences(rest, turns):
         text = join_words(sent, lang)
         dur = sent[-1]["end"] - sent[0]["start"]
-        kind = L.SPEECH if (dur >= MIN_LINE_S and len(text) > 1) else L.WORDLESS  # fragments keep the original
+        kind = (L.SPEECH if (dur >= MIN_LINE_S and len(text) > 1) or says_words(text, lang, dur)
+                else L.WORDLESS)  # fragments keep the original
         raw.append(L.Line(id=0, start=sent[0]["start"], end=sent[-1]["end"], source_text=text, kind=kind,
                           source_lang=lang, text_origin="asr", words=[L.Word(**w) for w in sent]))
 
@@ -432,7 +451,7 @@ def build(job: Job) -> list[L.Line]:
         # A sliver of speech with no subtitle of its own (an echo, half a word) is too
         # short to dub well and to tell whose voice it is: it keeps the original.
         if (ln.kind == L.SPEECH and ln.text_origin == "asr" and not ln.english_ref
-                and ln.end - ln.start < MIN_LINE_S):
+                and ln.end - ln.start < MIN_LINE_S and not says_words(ln.source_text, lang, ln.end - ln.start)):
             ln.kind = L.WORDLESS
         ln.speaker, ln.overlap, _ = main_speaker(turns, ln.start, ln.end)
         # How much speech recognition heard here (a subtitle can sit over a sigh). Only

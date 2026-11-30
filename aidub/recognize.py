@@ -81,6 +81,39 @@ def own_words(job: Job, w, batch: list[dict], out: list[dict]) -> None:
     job.log(f"Japanese words from {cfg.get('model')}: {used} of {len(batch)} chunks heard differently and re-timed")
 
 
+MAIN_SHARE = 0.6   # the film's language: at least this share of the chunks recognition heard
+KEEP_LANGS = {"en"}  # ... other than these: English in a foreign film is often really English
+
+
+def again_in_main(job: Job, w, batch: list[dict], out: list[dict], main: str, langs: Counter) -> int:
+    """Chunks heard as another language, recognised again in the film's own. With no language
+    tag on the track each chunk is guessed alone, and a short or quiet one goes astray: in The
+    Old Woman with the Knife (Korean) 118 of 803 chunks came back as Chinese (要不, 我说啥,
+    走吧), and their lines were kept as sounds or would have been translated from that."""
+    total = sum(langs.values())
+    if not total or langs[main] / total < MAIN_SHARE:
+        return 0  # no one language clearly the film's (a film in two languages)
+    redo = [i for i, s in enumerate(out) if s["text"] and s["language"] not in ("", main, *KEEP_LANGS)]
+    for k in range(0, len(redo), 16):
+        job.check()
+        part = redo[k:k + 16]
+        res = w.call("transcribe", {"items": [{"path": batch[i]["path"]} for i in part],
+                                    "language": main, "timestamps": True})
+        for i, r in zip(part, res["results"]):
+            off = batch[i]["offset"]
+            words = [{"text": wd["text"], "start": round(off + wd["start"], 3),
+                      "end": round(off + wd["end"], 3)} for wd in r.get("words", [])]
+            if not r.get("text", "").strip():
+                continue
+            out[i] = {"start": words[0]["start"] if words else round(off, 3),
+                      "end": words[-1]["end"] if words else round(batch[i]["end"], 3),
+                      "text": r["text"].strip(), "language": main, "heard_as": out[i]["language"], "words": words}
+    if redo:
+        job.qc["recognised_again_in_main_language"] = len(redo)
+        job.status(f"{len(redo)} chunks heard as another language recognised again in {main}")
+    return len(redo)
+
+
 def run(job: Job) -> None:
     ing = job["ingest"]
     segs = job["diarization"]["segments"]
@@ -112,6 +145,8 @@ def run(job: Job) -> None:
             job.status(f"{min(i + 16, len(batch))}/{len(batch)} chunks", progress=min(1.0, (i + 16) / len(batch)))
         langs = Counter(s["language"] for s in out if s["language"] and s["text"])
         main = lang_hint or (langs.most_common(1)[0][0] if langs else "")
+        if not lang_hint and main:
+            again_in_main(job, w, batch, out, main, langs)
         if media.lang_code(main) in JAPANESE_ONLY and own_words_ready(job):
             own_words(job, w, batch, out)
         for x in batch:

@@ -2461,3 +2461,45 @@ def test_an_animal_sound_is_not_a_line():
     assert not is_animal_sound("ワン、ツー", "ja")
     assert not is_animal_sound("もー", "ja")          # a person, annoyed
     assert not is_animal_sound("Oh, woof", "en") and not is_animal_sound("バカ", "ja")
+
+
+def test_a_short_line_that_says_words_is_speech():
+    from aidub.align import says_words
+    # The Old Woman with the Knife: Korean word times run about half the voice.
+    assert says_words("그냥 진짜", "ko", 0.48) and says_words("칠칠마기", "ko", 0.2) and says_words("방향", "ko", 0.32)
+    assert not says_words("아.", "ko", 0.7) and not says_words("아이고", "ko", 0.3) and not says_words("응", "ko", 0.3)
+    assert not says_words("はい", "ja", 0.3) and says_words("なんで", "ja", 0.3)
+    assert not says_words("Well", "en", 0.2) and says_words("Oh no", "en", 0.3)
+    assert not says_words("그냥 진짜", "ko", 0.1)  # a click recognition made words of
+
+
+def test_chunks_heard_as_another_language_are_heard_again_in_the_films():
+    from collections import Counter
+    from aidub import recognize
+
+    class W:
+        def __init__(self):
+            self.calls = []
+
+        def call(self, op, args):
+            self.calls.append(args)
+            return {"results": [{"text": "그냥 가자", "words": [{"text": "그냥", "start": 0.1, "end": 0.3},
+                                                              {"text": "가자", "start": 0.3, "end": 0.5}]}
+                                for _ in args["items"]]}
+
+    class J:
+        qc = {}
+        def check(self): pass
+        def status(self, m): pass
+
+    seg = lambda lang, text="x": {"start": 0, "end": 1, "text": text, "language": lang, "words": []}
+    out = [seg("ko")] * 7 + [seg("zh", "我说啥"), seg("en", "Stop"), seg("", "")]
+    batch = [{"path": f"c{i}.wav", "offset": 10.0 * i, "end": 10.0 * i + 5} for i in range(len(out))]
+    w = W()
+    n = recognize.again_in_main(J(), w, batch, out, "ko", Counter(s["language"] for s in out if s["language"]))
+    assert n == 1 and w.calls[0]["language"] == "ko" and [it["path"] for it in w.calls[0]["items"]] == ["c7.wav"]
+    assert out[7]["text"] == "그냥 가자" and out[7]["heard_as"] == "zh" and out[7]["start"] == 70.1
+    assert out[8]["text"] == "Stop"  # English is often really English
+    # A film in two languages is left as heard.
+    out = [seg("ko")] * 5 + [seg("zh")] * 5
+    assert recognize.again_in_main(J(), W(), batch, out, "ko", Counter(s["language"] for s in out)) == 0
