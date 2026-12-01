@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from pathlib import Path
@@ -154,13 +156,57 @@ def videos_in(folder: Path, depth: int = 2) -> list[Path]:
     return out
 
 
+UNKNOWN = {"", "und", "unknown", "unk"}  # how a track says nothing about its language
+
+
+def is_unknown(lang: str | None) -> bool:
+    return (lang or "").strip().lower() in UNKNOWN
+
+
 def matches(info: dict, want: set[str], hide: set[str]) -> bool:
     """want: show only files with their own dialogue audio in one of these languages ("und" =
     untagged). hide: leave out files with audio in one of these, a dub Ai Dub added included.
-    Commentary doesn't count either way."""
+    Commentary doesn't count either way. A file whose dialogue audio isn't tagged with a
+    language passes any `want`: it may well be in it, and the owner lost films from the add
+    window under "Japanese audio" that were Japanese but untagged (the browser marks them
+    "audio language unknown" so it's a choice)."""
     if "error" in info:
         return not want  # unreadable: shown unless a language is required
     audio = [a for a in info.get("audio", []) if not a["commentary"]]
-    if want and not {a["lang"] or "und" for a in audio if not a["aidub"]} & want:
+    own = {"und" if is_unknown(a["lang"]) else a["lang"] for a in audio if not a["aidub"]}
+    if want and not (own & want or "und" in own):
         return False
-    return not {a["lang"] or "und" for a in audio} & hide
+    return not {"und" if is_unknown(a["lang"]) else a["lang"] for a in audio} & hide
+
+
+def words(text: str) -> str:
+    """Lower case, with dots, underscores, dashes and brackets as spaces, so a search for
+    "woman in the dunes" finds Woman.in.the.Dunes.1964.1080p.mkv."""
+    return " ".join(re.sub(r"[\W_]+", " ", text.lower()).split())
+
+
+def search_matches(rel: str, q: str) -> bool:
+    """Every word of the search appears in the path below the media folder (its folders
+    count: a film's folder name is often its only good title), in any order."""
+    have = words(rel)
+    return all(w in have for w in words(q).split())
+
+
+_listing: dict[str, tuple[float, list[Path]]] = {}
+LISTING_S = 30.0  # a search while typing walks the library once, not per letter
+
+
+def all_videos(root: Path) -> list[Path]:
+    """Every video under a media folder, sorted, cached briefly."""
+    key = str(root)
+    hit = _listing.get(key)
+    if hit and time.monotonic() - hit[0] < LISTING_S:
+        return hit[1]
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        out += [Path(dirpath) / f for f in filenames
+                if not f.startswith(".") and Path(f).suffix.lower() in media.VIDEO_EXT]
+    out.sort(key=lambda p: str(p).lower())
+    _listing[key] = (time.monotonic(), out)
+    return out

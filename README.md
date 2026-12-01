@@ -192,10 +192,19 @@ Then open `http://<server>:8790`:
 ### Queue
 
 Browse the mounted media folders, tick episodes, and add them. Each file shows
-its audio and subtitle languages, including subtitle files next to it. The
-language filter above the list does two things:
+its audio and subtitle languages, including subtitle files next to it.
 
-- **Audio in**: shows only files with audio in that language.
+**Search** (the box above the list) looks through every media folder at once:
+type any words of a film's or show's name, in any order. Dots, underscores and
+capitals don't matter, so "woman in the dunes" finds `Woman.in.the.Dunes.1964.mkv`,
+and a folder's name counts for the files in it. The language filter applies to
+the results too.
+
+The language filter above the list does two things:
+
+- **Audio in**: shows only files with audio in that language. Files whose audio
+  doesn't say its language are shown too, marked **audio language unknown**,
+  since they may well be in it.
 - **Hide if it already has audio in**: hides files that already have, for
   example, English audio. A dub Ai Dub added counts, and so does a title that's
   in the queue or already dubbed.
@@ -206,8 +215,10 @@ language filter above the list does two things:
   voices, a glossary and rules.
 - **Audio track** and **Language**: when the file has several tracks, or the
   track isn't tagged.
-- **Review before dubbing**: the show's setting, Off, When unsure or Always.
-  Tick the box to make the choice the show's setting.
+- **More choices → Stop to review before dubbing**: normally a film is dubbed
+  straight through and checked once it's dubbed. Choose Always (or Only if
+  something needs a look) to stop before anything is translated; tick the box
+  to make it the show's setting.
 - **Redo**: dub a file that Ai Dub has already dubbed.
 
 One job runs at a time, in queue order; move jobs up or down to reorder. Each card shows its
@@ -226,8 +237,11 @@ subtitle choice, and dubs waiting to be checked.
 
 ### Review (before dubbing)
 
-A job can stop once Ai Dub has worked out the songs and the speakers, before
-it translates or voices anything. The review screen has:
+By default a film is dubbed straight through: the review screen is where you
+check it once it's dubbed. Only a film without English subtitles stops first, to
+ask whether to dub it from the speech. A job can also be set to stop once Ai Dub
+has worked out the songs and the speakers, before it translates or voices
+anything (review mode Always or When unsure). The review screen has:
 
 - a small preview of the episode with its subtitles;
 - a timeline of what keeps the original sound (songs, openings, credits),

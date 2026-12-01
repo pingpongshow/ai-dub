@@ -92,6 +92,14 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
         return {j["path"] for j in svc.store.list({J.DONE})
                 if (j.get("record") or {}).get("delivered") and (j.get("record") or {}).get("verify") not in ("restored", "redo")}
 
+    def file_entry(e: Path, name: str, queued: set[str], dubbed: set[str]) -> dict | None:
+        try:
+            size = e.stat().st_size
+        except OSError:
+            return None  # a broken link or a file that vanished
+        return {"name": name, "path": str(e), "dir": False, "size": size, "queued": str(e) in queued,
+                "set_aside": originals.aside_name(e).exists(), "dubbed": str(e) in dubbed}
+
     @app.get("/api/browse")
     def browse(path: str = ""):
         if not path:
@@ -116,13 +124,9 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
             if e.is_dir():
                 entries.append({"name": e.name, "path": str(e), "dir": True})
             elif e.suffix.lower() in media.VIDEO_EXT:
-                try:
-                    size = e.stat().st_size
-                except OSError:
-                    continue  # a broken link or a file that vanished
-                entries.append({"name": e.name, "path": str(e), "dir": False, "size": size,
-                                "queued": str(e) in queued,
-                                "set_aside": originals.aside_name(e).exists(), "dubbed": str(e) in dubbed})
+                f = file_entry(e, e.name, queued, dubbed)
+                if f:
+                    entries.append(f)
         roots = [str(r.resolve()) for r in svc.media_roots()]
         parent = None if str(p) in roots else str(p.parent)
         # The media folder this is in, by its configured name, for the breadcrumbs.
@@ -158,6 +162,36 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
         info = {k: {**v, "handled": True} if k in handled else v for k, v in info.items()}
         return {"files": info, "folders": folders, "pending": pending,
                 "names": {c: tracks_mod.language_name(c) for c in media.LANGUAGES}}
+
+    @app.get("/api/search")
+    def search(q: str = "", limit: int = 300):
+        """Videos anywhere in the media folders whose path below its media folder has every
+        word of q ("woman in the dunes" finds Woman.in.the.Dunes.1964.mkv, or any file in a
+        folder of that name), with their tracks as /api/browse/tracks gives them, so the
+        browser's language filter applies to the results too. Names are the path below the
+        media folder; `more` says how many matched past the limit."""
+        names = {c: tracks_mod.language_name(c) for c in media.LANGUAGES}
+        if not tracks_mod.words(q):
+            return {"q": q, "entries": [], "files": {}, "pending": 0, "more": 0, "names": names}
+        queued = {j["path"] for j in svc.store.list(J.ACTIVE)}
+        dubbed = dubbed_paths()
+        entries, more = [], 0
+        for root in svc.media_roots():
+            root = root.resolve()
+            for v in tracks_mod.all_videos(root):
+                rel = str(v.relative_to(root))
+                if not tracks_mod.search_matches(rel, q):
+                    continue
+                if len(entries) >= limit:
+                    more += 1
+                    continue
+                f = file_entry(v, rel, queued, dubbed)
+                if f:
+                    entries.append(f)
+        info, pending = tracks.lookup([Path(e["path"]) for e in entries], wait=3.0)
+        handled = queued | dubbed
+        info = {k: {**v, "handled": True} if k in handled else v for k, v in info.items()}
+        return {"q": q, "entries": entries, "files": info, "pending": pending, "more": more, "names": names}
 
     @app.post("/api/inspect")
     def inspect(path: str = Body(..., embed=True)):
@@ -599,7 +633,7 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
         p = _profile(slug)
         rules = p.data.get("rules") or {}
         return {"review": rules.get("review", ""), "habits": {**HABITS, **(rules.get("habits") or {})},
-                "regions": rules.get("regions", []), "default_review": cfg.get("review.mode", "unsure")}
+                "regions": rules.get("regions", []), "default_review": cfg.get("review.mode", "off")}
 
     @app.put("/api/profiles/{slug}/rules")
     def rules_put(slug: str, body: dict = Body(...)):

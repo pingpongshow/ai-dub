@@ -151,7 +151,9 @@ async function pageQueue() {
     <div class="section-head fold" id="addhead" role="button" tabindex="0"><span class="chev">▸</span><h2>Add episodes</h2>
       <span class="small muted" id="addhint"></span></div>
     <div class="panel flush" id="addpanel">
-      <div class="browser-bar"><div class="crumbs grow" id="crumbs"></div></div>
+      <div class="browser-bar"><div class="crumbs grow" id="crumbs"></div>
+        <input type="search" id="bsearch" class="bsearch" placeholder="Search for a film or show…" aria-label="Search every media folder by name"
+          title="Finds videos in every media folder whose file or folder name has all the words you type"></div>
       <div class="browser-bar tfilter" id="tfilter"></div>
       <div class="browser" id="browser"></div>
       <div class="browser-bar">
@@ -186,6 +188,11 @@ async function pageQueue() {
     const all = free.length && free.every((e) => selected.has(e.path));
     free.forEach((e) => (all ? selected.delete(e.path) : selected.add(e.path)));
     renderBrowser(); toggle();
+  };
+  let typing;
+  $("#bsearch").oninput = () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => reloadBrowser().catch(fail), 300);
   };
   polls = 0;
   await Promise.all([loadBrowser(browsePath), loadQueue(), loadNeeds()]);
@@ -232,17 +239,47 @@ async function loadBrowser(path) {
   }
 }
 
+// The search box: films anywhere in the media folders whose file or folder name has every
+// word typed ("woman in the dunes" finds Woman.in.the.Dunes.1964.mkv); the language filter
+// applies to the results as it does to a folder.
+const searchText = () => ($("#bsearch") ? $("#bsearch").value.trim() : "");
+const reloadBrowser = () => (searchText() ? loadSearch(searchText()) : loadBrowser(browsePath));
+
+async function loadSearch(q) {
+  const data = { path: "", search: q, entries: [], root: null, searching: true };
+  Object.assign(loadBrowser, { data, entries: data.entries, tracks: null, folders: {}, pending: 0 });
+  renderBrowser();
+  for (let round = 0; loadBrowser.data === data; round++) {
+    const r = await api("/search?q=" + encodeURIComponent(q)).catch(() => null);
+    if (!r || loadBrowser.data !== data) return;
+    Object.assign(data, { entries: r.entries, more: r.more, searching: false });
+    Object.assign(loadBrowser, { entries: r.entries, tracks: r.files, pending: r.pending || 0 });
+    langNames = { ...langNames, ...r.names };
+    renderBrowser();
+    if (!r.pending) return;
+    await new Promise((res) => setTimeout(res, 1500));
+  }
+}
+
 let langNames = {};
 const langName = (c) => (c ? langNames[c] || c.toUpperCase() : "Unknown");
 
+// A track that says nothing about its language: "und" from here on.
+const langOrUnknown = (l) => (["", "und", "unknown", "unk"].includes((l || "").toLowerCase()) ? "und" : l);
 // Which of a file's own dialogue tracks are in which languages ("und": untagged).
 function audioLangs(info) {
-  return new Set((info.audio || []).filter((a) => !a.aidub && !a.commentary).map((a) => a.lang || "und"));
+  return new Set((info.audio || []).filter((a) => !a.aidub && !a.commentary).map((a) => langOrUnknown(a.lang)));
+}
+// Shown under "Audio in" only because its audio isn't tagged: it may be in that language.
+function onlyMaybeInFilter(info) {
+  if (!info || info.error || !trackFilter.audio || trackFilter.audio === "und") return false;
+  const langs = audioLangs(info);
+  return !langs.has(trackFilter.audio) && langs.has("und");
 }
 // What "Hide if it already has audio in" looks at: a dub Ai Dub added counts, and a title in
 // the queue or already dubbed has, or is getting, English.
 function hideLangs(info) {
-  const langs = new Set((info.audio || []).filter((a) => !a.commentary).map((a) => a.lang || "und"));
+  const langs = new Set((info.audio || []).filter((a) => !a.commentary).map((a) => langOrUnknown(a.lang)));
   if (info.handled) langs.add("en");
   return langs;
 }
@@ -276,13 +313,15 @@ function passesFilter(info) {
   const had = hideLangs(info);
   if (trackFilter.hide.some((l) => had.has(l))) return false;
   if (info.error) return !trackFilter.audio;
-  return !trackFilter.audio || audioLangs(info).has(trackFilter.audio);
+  // Untagged audio may be in the language asked for: shown, marked "audio language unknown".
+  const langs = audioLangs(info);
+  return !trackFilter.audio || langs.has(trackFilter.audio) || langs.has("und");
 }
 
 function trackLine(info) {
   if (!info) return `<div class="tracks faint">Reading tracks…</div>`;
   if (info.error) return `<div class="tracks faint" title="${esc(info.error)}">Couldn't read the tracks</div>`;
-  const nm = (x) => (x.lang ? langName(x.lang) : "Unknown");
+  const nm = (x) => (langOrUnknown(x.lang) === "und" ? "Language unknown" : langName(x.lang));
   const audio = (info.audio || []).map((a) => a.aidub ? `<span class="tl dub">${esc(nm(a))} · AI dub</span>`
     : `<span class="tl${a.commentary ? " faint" : ""}" title="${esc(a.title || "")}">${esc(nm(a))}${a.commentary ? " (commentary)" : ""}</span>`);
   const subs = [
@@ -298,7 +337,7 @@ function renderFilter() {
   const bar = $("#tfilter");
   if (!bar) return;
   const data = loadBrowser.data;
-  const hasFiles = data && data.path && data.entries.length;
+  const hasFiles = data && (data.path || data.search) && data.entries.length;
   const on = trackFilter.audio || trackFilter.hide.length;
   if (!hasFiles && !on) { bar.hidden = true; return; }
   bar.hidden = false;
@@ -345,8 +384,13 @@ function renderBrowser() {
     let acc = root.path;
     parts.forEach((p, i) => { acc += "/" + p; html += step(p, acc, i === parts.length - 1); });
   }
+  // Searching: the results instead of a folder; any step back clears the search.
+  if (data.search) html = `<button data-go="${esc(browsePath)}">‹ Back to the folders</button><span class="sep">›</span><b>Search: “${esc(data.search)}”</b>`;
   $("#crumbs").innerHTML = html;
-  $("#crumbs").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => loadBrowser(b.dataset.go).catch(fail)));
+  $("#crumbs").querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => {
+    if ($("#bsearch")) $("#bsearch").value = "";
+    loadBrowser(b.dataset.go).catch(fail);
+  }));
   renderFilter();
   const box = $("#browser");
   const tracks = loadBrowser.tracks;
@@ -356,6 +400,7 @@ function renderBrowser() {
   const hidden = data.entries.length - shown.length;
   const left = loadBrowser.pending;
   if ($("#tfcount")) $("#tfcount").textContent = [hidden ? `${hidden} hidden by the filter` : "",
+    data.more ? `${data.more} more found: add a word to narrow the search` : "",
     left ? `reading tracks: ${left} left` : ""].filter(Boolean).join(" · ");
   const keep = box.scrollTop;  // refreshes while tracks are read shouldn't jump the list
   $("#selall").hidden = !renderBrowser.visible.some((e) => !e.dir && !e.queued);
@@ -364,10 +409,12 @@ function renderBrowser() {
         <span>${data.path && (loadBrowser.folders || {})[e.path]?.length !== 0 ? `<button class="sm ghost" data-addall="${i}" title="Every episode in this folder and its season folders that isn't queued or dubbed yet (and matches the language filter)">Add all…</button>` : ""}</span><span class="size"></span></div>`
     : `<div class="entry ${selected.has(e.path) ? "on" : ""} ${e.queued ? "disabled" : ""}" data-i="${i}">
         <input type="checkbox" ${selected.has(e.path) ? "checked" : ""} ${e.queued ? "disabled" : ""} aria-label="Select ${esc(e.name)}">
-        <span class="name">${esc(e.name)}${data.path ? trackLine(info(e)) : ""}</span>
-        <span>${e.queued ? `<span class="tag accent">in the queue</span>` : ""}${e.set_aside || e.dubbed ? `<span class="tag ok" title="${e.set_aside ? "Dubbed; its original is set aside next to it" : "Dubbed by Ai Dub"}">dubbed</span>` : ""}</span>
+        <span class="name">${esc(e.name)}${data.path || data.search ? trackLine(info(e)) : ""}</span>
+        <span>${onlyMaybeInFilter(info(e)) ? `<span class="tag warn" title="Its audio track doesn't say what language it is in, so it is shown in case it is ${esc(langName(trackFilter.audio))}">audio language unknown</span>` : ""}${e.queued ? `<span class="tag accent">in the queue</span>` : ""}${e.set_aside || e.dubbed ? `<span class="tag ok" title="${e.set_aside ? "Dubbed; its original is set aside next to it" : "Dubbed by Ai Dub"}">dubbed</span>` : ""}</span>
         <span class="size">${gb(e.size)}</span></div>`).join("")
     : hidden ? `<div class="empty"><b>Nothing matches the filter</b>${hidden} here ${hidden === 1 ? "is" : "are"} hidden by the language filter.</div>`
+    : data.search ? (data.searching ? `<div class="empty"><b>Searching…</b>Looking through every media folder.</div>`
+      : `<div class="empty"><b>Nothing found</b>No video whose file or folder name has every word of “${esc(data.search)}”.</div>`)
     : `<div class="empty"><b>This folder is empty</b>No video files here.</div>`;
   box.scrollTop = keep;
   box.querySelectorAll(".entry").forEach((div) => {
@@ -423,16 +470,20 @@ async function showAddForm() {
         `<option value="${t.index}">#${t.index} ${esc(t.language || "?")} ${esc(t.title)} ${t.channels}ch</option>`).join("")}</select></label>` : ""}
       <label class="opt">Language<select id="lang"><option value="">Detect</option><option value="ja">Japanese</option><option value="ko">Korean</option>
         <option value="zh">Mandarin</option><option value="yue">Cantonese</option></select></label>
-      <label class="opt">Review before dubbing<select id="review"><option value="">Show's setting</option><option value="off">Off</option>
-        <option value="unsure">When unsure</option><option value="always">Always</option></select></label>
       <label class="opt" title="The actors' own voices are cloned from the film; house voices are designed to suit each character and copy nothing of the actors">Dub voices<select id="voice"><option value="">Show's setting</option>
         <option value="clone">Actors' own voices</option><option value="house">House voices</option></select></label>
       <label style="padding-bottom:7px"><input type="checkbox" id="redo"> Redo</label>
-      <label style="padding-bottom:7px" title="Saves the review choice as this show's setting, so later episodes use it too"><input type="checkbox" id="showrev" disabled> Use this review setting for every episode of the show</label>
       <span class="grow"></span>
       <button class="ghost" id="canceladd">Cancel</button>
       <button class="primary" id="confirmadd">Add ${plural(paths.length, "episode")}</button>
     </div>
+    <details class="addmore small"><summary>More choices</summary>
+      <div class="opts">
+        <label class="opt" title="Normally a film is dubbed straight through and checked once it's dubbed">Stop to review before dubbing<select id="review">
+          <option value="">Show's setting</option><option value="off">No</option>
+          <option value="unsure">Only if something needs a look</option><option value="always">Always</option></select></label>
+        <label style="padding-bottom:7px" title="Saves this choice as the show's setting, so later episodes use it too"><input type="checkbox" id="showrev" disabled> Use it for every episode of the show</label>
+      </div></details>
     ${addFolder.from && addFolder.from.n === paths.length ? `<div class="callout" style="margin-top:10px">All of <b>${esc(addFolder.from.name)}</b>: ${plural(paths.length, "episode")}${addFolder.from.skipped ? `, leaving out ${addFolder.from.skipped} already queued or dubbed` : ""}${addFolder.from.filtered ? `${addFolder.from.skipped ? " and" : ", leaving out"} ${addFolder.from.filtered} hidden by the language filter` : ""}. They are dubbed one at a time, in order.</div>` : ""}
     <p class="small muted" style="margin:10px 0 0">The show is guessed from the folder name${paths.length > 1 ? " of the first file; leave it to let each file use its own show" : ""}.
       ${esc(dur(first.duration))} long, ${esc(first.container)}.</p>
@@ -450,7 +501,7 @@ async function showAddForm() {
       toast(`Added ${plural(res.added.length, "episode")}` + (res.errors.length ? `; ${res.errors.length} not added: ${res.errors[0].error}` : ""), !!res.errors.length);
     } catch (e) { return fail(e); }
     selected.clear(); addFolder.from = null; toggle(); form.hidden = true;
-    await loadBrowser(browsePath); await loadQueue(); refreshStatus();
+    await reloadBrowser(); await loadQueue(); refreshStatus();
   };
 }
 
@@ -560,7 +611,6 @@ async function loadQueue() {
         ${j.status === "queued" ? (j.options && j.options.start_now
           ? `<button class="sm" data-act="unstart" title="Back to waiting its turn">Don't start</button>`
           : `<button class="sm" data-act="start" title="Run this one next, even while the queue is paused">Start now</button>`) : ""}
-        ${early && !holding ? `<button class="sm" data-act="hold" title="Pause this episode at its review step, even if nothing is flagged">Stop for review</button>` : ""}
         ${j.status === "queued" ? `<button class="sm" data-act="up" title="Move up" ${i === 0 || jobs[i - 1].status !== "queued" ? "disabled" : ""}>↑</button><button class="sm" data-act="down" title="Move down" ${i === jobs.length - 1 ? "disabled" : ""}>↓</button>` : ""}
         <button class="sm" data-act="log">Log</button>
         <button class="sm ghost" data-act="cancel" style="color:var(--bad)">${j.status === "queued" && !j.started ? "Remove" : "Cancel"}</button>
@@ -1138,8 +1188,9 @@ async function pageSettings() {
       Models are installed and chosen on the <a href="#models">Models</a> page.</p></div></div>
     <div class="section-head"><h2>Dubbing</h2><span class="faint small">How every episode is dubbed unless its show or the episode says otherwise</span></div>
     <div class="panel"><h3>Review before dubbing</h3>
-      <p class="small muted">An episode can stop once Ai Dub has worked out its songs and speakers, so you can check them on the review page before
-        anything is translated or voiced. Each show (on its page) and each episode (when you add it) can choose differently.</p>
+      <p class="small muted">Off: films are dubbed straight through, and checked on their review page once dubbed. A film without English
+        subtitles still waits to ask whether to dub it from the speech. An episode can instead stop once Ai Dub has worked out its songs and speakers,
+        so you can check them before anything is translated or voiced. Each show (on its page) and each episode (when you add it) can choose differently.</p>
       <div class="row" style="margin-top:10px"><select id="revMode"><option value="off">Off: never stop</option><option value="unsure">When unsure: stop only if something needs a look</option>
         <option value="always">Always: stop for every episode</option></select></div></div>
     <div class="section-head"><h2>Subtitles</h2><span class="faint small">Where Ai Dub looks for English subtitles besides the episode's own</span></div>
@@ -1163,7 +1214,7 @@ async function pageSettings() {
       </div></div>
     <div class="section-head"><h2>Advanced</h2></div>
     <div class="panel"><details><summary>Effective configuration (everything, after config.yaml and secrets)</summary><pre>${esc(JSON.stringify(s.effective, null, 1))}</pre></details></div>`;
-  $("#revMode").value = (s.effective.review || {}).mode || "unsure";
+  $("#revMode").value = (s.effective.review || {}).mode || "off";
   $("#revMode").onchange = async () => {
     const o = s.overrides || {};
     o.review = { ...(o.review || {}), mode: $("#revMode").value };
