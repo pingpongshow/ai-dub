@@ -34,14 +34,26 @@ def load(args):
         state["aligner"] = Qwen3ForcedAligner.from_pretrained(args.get("aligner") or "Qwen/Qwen3-ForcedAligner-0.6B",
                                                               dtype=dtype, device_map=dmap)
         return {"model": args.get("aligner")}
+    state["args"] = dict(args)
+    return _load_asr(args, with_aligner=bool(args.get("timestamps", True)))
+
+
+def _load_asr(args, with_aligner):
+    """The recogniser, with the forced aligner only when word timings are wanted: the
+    back-check of English takes never asks for them, and the aligner is another model to load."""
+    import torch
     from qwen_asr import Qwen3ASRModel
+    dtype = torch.bfloat16 if device() == "cuda" else torch.float32
+    dmap = "cuda:0" if device() == "cuda" else "cpu"
     aligner = args.get("aligner") or "Qwen/Qwen3-ForcedAligner-0.6B"
+    extra = dict(forced_aligner=aligner, forced_aligner_kwargs=dict(dtype=dtype, device_map=dmap)) if with_aligner else {}
+    state.pop("asr", None)
     state["asr"] = Qwen3ASRModel.from_pretrained(
         args.get("model") or "Qwen/Qwen3-ASR-1.7B", dtype=dtype, device_map=dmap,
-        max_inference_batch_size=16, max_new_tokens=1024,
-        forced_aligner=aligner, forced_aligner_kwargs=dict(dtype=dtype, device_map=dmap))
+        max_inference_batch_size=int(args.get("batch") or 16), max_new_tokens=1024, **extra)
     state["model"] = args.get("model")
-    return {"model": f"{args.get('model')} + {aligner}"}
+    state["has_aligner"] = with_aligner
+    return {"model": f"{args.get('model')} + {aligner}" if with_aligner else str(args.get("model"))}
 
 
 def _words(stamps):
@@ -58,6 +70,10 @@ def transcribe(args):
     items = args["items"]
     audio = [(read_mono(it["path"], 16000), 16000) for it in items]
     ts = bool(args.get("timestamps", True))
+    if ts and not state.get("has_aligner", True):  # loaded without the aligner; word timings after all
+        log("word timings asked for: loading the forced aligner")
+        _load_asr(state.get("args") or {}, with_aligner=True)
+        model = state["asr"]
     res = model.transcribe(audio=audio, language=_name(args.get("language")), return_time_stamps=ts)
     out = []
     for r in res:
@@ -67,6 +83,8 @@ def transcribe(args):
 
 def align(args):
     al = state.get("aligner")
+    if al is None and "asr" in state and not state.get("has_aligner", True):
+        _load_asr(state.get("args") or {}, with_aligner=True)
     if al is None:
         al = state["asr"].forced_aligner if hasattr(state.get("asr"), "forced_aligner") else None
     if al is None:

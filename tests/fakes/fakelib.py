@@ -111,8 +111,22 @@ def speaker_ops():
         n = len(a["pairs"]) // 2
         return {"similarity": [0.8] * n + [0.4] * (len(a["pairs"]) - n)}
 
+    def gender_files(a):
+        # Unsure of every take unless FAKE_GENDER=pitch: then a high tone is a woman, surely.
+        out = []
+        for p in a["paths"]:
+            x = read_mono(p, 16000)
+            if len(x) < 16000:
+                out.append({})
+            elif os.environ.get("FAKE_GENDER") == "pitch":
+                fem = dominant_freq(x, 16000) >= 240
+                out.append({"female": 0.95 if fem else 0.04, "male": 0.04 if fem else 0.95, "child": 0.01})
+            else:
+                out.append({"female": 0.5, "male": 0.5, "child": 0.0})
+        return {"genders": out, "model": "fake"}
+
     return {"info": lambda a: {"embedding_model": "fake-pitch"}, "embed": embed, "embed_files": embed_files,
-            "gender_age": gender_age, "text_similarity": text_similarity}
+            "gender_age": gender_age, "text_similarity": text_similarity, "gender_files": gender_files}
 
 
 def asr_ops():

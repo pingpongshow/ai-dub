@@ -653,6 +653,56 @@ def run_speak(job: Job) -> None:
 
 
 # check ----------------------------------------------------------------------------------------
+def _stamp(p) -> list[int]:
+    """A take file as it is now (modified time, size): a score made for the same stamp still holds."""
+    st = Path(p).stat()
+    return [st.st_mtime_ns, st.st_size]
+
+
+def kept_score(ln: L.Line, p: str) -> dict | None:
+    """The score a take already has, if its file hasn't changed since. After "redo lines" on
+    3 lines of a film the other 400 lines' takes are the same files: checking them again
+    loaded both checking models over every take for nothing."""
+    s = (ln.take_scores or {}).get(p) or ((ln.fit or {}).get("scores") or {}).get(p)
+    if not s or not s.get("file"):
+        return None
+    try:
+        return s if list(s["file"]) == _stamp(p) else None
+    except OSError:
+        return None
+
+
+def character_gender(prof, ln: L.Line) -> str:
+    """The gender the line's character is set to ("male", "female"), or "" if unknown."""
+    if not prof or not ln.character:
+        return ""
+    g = str((prof.characters.get(ln.character) or {}).get("gender") or "").lower()
+    return g if g in ("male", "female") else ""
+
+
+def _gender_verdict(probs: dict, want: str, sure: float) -> dict:
+    """{"gender", "gender_p", "wrong_gender"} from the gender model's probabilities. Only a
+    confident answer counts: "Character 8 is a man", voiced as a woman (p 0.93), fails; a low
+    voice the model calls a woman at 0.6 doesn't."""
+    if not probs:
+        return {}
+    f, m = float(probs.get("female", 0)), float(probs.get("male", 0))
+    heard = "female" if f >= m else "male"
+    p = max(f, m)
+    return {"gender": heard, "gender_p": round(p, 3), "wrong_gender": bool(want and heard != want and p >= sure)}
+
+
+def _settle(items: list[tuple[L.Line, str, str]], out: dict[str, dict], by_char: dict[str, list[float]]) -> None:
+    """Each take's character median likeness and its score (back-check and likeness together)."""
+    for (ln, _, p) in items:
+        if p not in out:
+            continue
+        sims = by_char.get(ln.character)
+        out[p]["sim_median"] = round(float(np.median(sims)), 3) if sims else None
+        sim = out[p]["sim"] if out[p].get("sim") is not None else (out[p]["sim_median"] or 0.0)
+        out[p]["score"] = round(0.6 * (1 - out[p].get("wer", 1)) + 0.4 * sim, 4)
+
+
 def score_files(job: Job, items: list[tuple[L.Line, str, str]],
                 known: dict[str, list[float]] | None = None) -> dict[str, dict]:
     """items: (line, text it should say, wav path). Returns path -> {wer, sim, score}.
@@ -665,11 +715,13 @@ def score_files(job: Job, items: list[tuple[L.Line, str, str]],
     pronounce.load(job.cfg.models / "lexicon" / "cmudict.dict")
     names = show_names(prof)
     asr_cfg = job.cfg.get("stages.recognize")
+    batch = max(1, int(job.cfg.get("speak.check_batch") or 16))
     with job.worker("recognize") as w:
-        w.call("load", {"model": asr_cfg.get("model")})
-        for i in range(0, len(items), 16):
+        # Without word timings: the forced aligner isn't needed (nor loaded).
+        w.call("load", {"model": asr_cfg.get("model"), "timestamps": False, "batch": batch})
+        for i in range(0, len(items), batch):
             job.check()
-            part = items[i:i + 16]
+            part = items[i:i + batch]
             res = w.call("transcribe", {"items": [{"path": p} for _, _, p in part], "language": "en",
                                         "timestamps": False})
             for (ln, text, p), r in zip(part, res["results"]):
@@ -680,14 +732,27 @@ def score_files(job: Job, items: list[tuple[L.Line, str, str]],
                           "interjection": (len(ws) == 1 and len(ws[0]) <= 4) or bool(ws) and all(x in INTERJECTIONS for x in ws),
                           "seconds": round(media.duration(p), 2), "own_ref": not ln.voice,
                           "not_character": "didn't match" in ln.voice_note}
-            job.status(f"back-check {min(i + 16, len(items))}/{len(items)}", progress=0.5 * min(1.0, (i + 16) / len(items)))
+            job.status(f"back-check {min(i + batch, len(items))}/{len(items)}",
+                       progress=0.5 * min(1.0, (i + batch) / len(items)))
+    genders: dict[str, dict] = {}
     with job.worker("speaker") as w:
         w.call("load", {})
         paths = [p for _, _, p in items]
         embs = []
         for i in range(0, len(paths), 64):
             embs += w.call("embed_files", {"paths": paths[i:i + 64]})["embeddings"]
+        if job.cfg.get("speak.check_gender", True):
+            # Likeness to a designed house voice runs 0.2-0.4, so a take in the wrong gender
+            # passes it; the gender model tells a man from a woman. A second or more only.
+            want = [p for ln, _, p in items if out[p]["seconds"] >= 1.0 and character_gender(prof, ln)]
+            try:
+                for i in range(0, len(want), 64):
+                    res = w.call("gender_files", {"paths": want[i:i + 64]})["genders"]
+                    genders.update(zip(want[i:i + 64], res))
+            except Exception as exc:  # an older speaker worker: no gender check, as before
+                job.log(f"gender check skipped: {str(exc)[:120]}")
     from .speakers import cosine
+    sure = float(job.cfg.get("speak.gender_confidence") or 0.8)
     by_char: dict[str, list[float]] = {k: list(v) for k, v in (known or {}).items()}
     for (ln, _, p), e in zip(items, embs):
         ch = prof.characters.get(prof.voice_source(ln.character), {})
@@ -699,11 +764,9 @@ def score_files(job: Job, items: list[tuple[L.Line, str, str]],
             out[p]["sim"] = round(sim, 3)
         else:
             out[p]["sim"] = None  # no voiceprint to compare with: not held against the take
-    for (ln, _, p) in items:
-        sims = by_char.get(ln.character)
-        out[p]["sim_median"] = round(float(np.median(sims)), 3) if sims else None
-        sim = out[p]["sim"] if out[p]["sim"] is not None else (out[p]["sim_median"] or 0.0)
-        out[p]["score"] = round(0.6 * (1 - out[p]["wer"]) + 0.4 * sim, 4)
+        out[p].update(_gender_verdict(genders.get(p) or {}, character_gender(prof, ln), sure))
+        out[p]["file"] = _stamp(p)
+    _settle(items, out, by_char)
     return out
 
 
@@ -717,7 +780,8 @@ def _rescue(s: dict, cfg) -> bool:
     line in Japanese). Nearly right English beats keeping the original, in a doubtful voice
     too ("Be my guest." at likeness 0.04): a burst of Japanese stands out far more to a viewer
     (recognition can't spell "peep-oo-pee-oo" or "Tanabe"), and it is flagged for a listen."""
-    return s.get("wer", 1) <= float(cfg.get("speak.rescue_wer", 0.35)) and len(s.get("missed", [])) <= 1
+    return s.get("wer", 1) <= float(cfg.get("speak.rescue_wer", 0.35)) and len(s.get("missed", [])) <= 1 \
+        and not s.get("wrong_gender")
 
 
 def _passes(s: dict, cfg) -> bool:
@@ -728,6 +792,8 @@ def _passes(s: dict, cfg) -> bool:
     interjection ("Huh?", "Hm.") is hard to recognise back, so it gets more slack."""
     if s.get("rescued"):
         return True  # chosen by _rescue when no take passed
+    if s.get("wrong_gender"):
+        return False  # a man's line said in a woman's voice (or the other way), whatever the likeness
     max_wer = float(cfg.get("speak.max_wer", 0.35))
     if s.get("interjection"):
         max_wer = max(max_wer, 0.7)
@@ -759,7 +825,8 @@ FIT_FILES = (("fit1_0.wav", "en"), ("fit0_0.wav", "en"), ("short_0.wav", "en_sho
 def _take_items(job: Job, ln: L.Line) -> list[tuple[L.Line, str, str]]:
     out = []
     for p in sorted(_line_dir(job, ln).glob("take_*.wav")):
-        F.trim(p)
+        if not kept_score(ln, str(p)):  # (trimmed when it was scored; trimming again would rewrite it)
+            F.trim(p)
         out.append((ln, ln.en, str(p)))
     return out
 
@@ -795,10 +862,21 @@ def _retakes(job: Job, bad: list[L.Line], n: int) -> list[tuple[L.Line, str, str
     return [it for ln in bad for it in _take_items(job, ln) if it[2] in want]
 
 
+def stuck_on(mine: dict[str, dict]) -> list[str]:
+    """Words every take of a line missed ("whatchya" in all five takes of "Whatchya doing?").
+    New seeds of the same text say them no better: the line is reworded instead."""
+    missed = [set(s.get("missed") or []) for s in mine.values()]
+    if not missed or not all(missed):
+        return []
+    return sorted(set.intersection(*missed))
+
+
 def run_check(job: Job) -> None:
     """Back-check and voice-match every take and every fitted version at once; lines
     with no take that passes are voiced again (speak.retakes new takes) and checked
-    again, up to speak.retake_rounds times."""
+    again, up to speak.retake_rounds times. A take whose file hasn't changed since it
+    was checked keeps its score. A line whose takes all miss the same word after a
+    round of retakes goes on to be reworded (condense) rather than voiced again."""
     lines = L.load(job.path("lines.json"))
     todo = [ln for ln in lines if ln.dubbed and ln.en]
     items, fitted = [], []
@@ -808,7 +886,27 @@ def run_check(job: Job) -> None:
         for name, field in FIT_FILES:
             if (d / name).exists():
                 fitted.append((ln, getattr(ln, field), str(d / name)))
-    scores = score_files(job, items + fitted)
+    every = items + fitted
+    scores: dict[str, dict] = {}
+    for ln, _, p in every:
+        kept = kept_score(ln, p)
+        if kept:
+            scores[p] = {k: v for k, v in kept.items() if k != "rescued"}
+    reused = set(scores)
+    known: dict[str, list[float]] = {}
+    for ln, _, p in every:
+        if p in reused and scores[p].get("sim") is not None:
+            known.setdefault(ln.character, []).append(scores[p]["sim"])
+    if reused:
+        job.log(f"{len(reused)} takes unchanged since they were checked keep their scores; "
+                f"checking {len(every) - len(reused)}")
+    scores.update(score_files(job, [it for it in every if it[2] not in reused], known))
+    if reused:  # the character medians now take in every take, old and new
+        by_char: dict[str, list[float]] = {}
+        for ln, _, p in every:
+            if scores.get(p, {}).get("sim") is not None:
+                by_char.setdefault(ln.character, []).append(scores[p]["sim"])
+        _settle([it for it in every if it[2] in reused], scores, by_char)
     for ln, _, p in fitted:
         ln.fit.setdefault("scores", {})[p] = scores.get(p, {})
 
@@ -821,13 +919,23 @@ def run_check(job: Job) -> None:
     v = verdicts()
     first_failed = sum(1 for _, _, how in v.values() if how != "pass")
     retaken: set[int] = set()
+    stuck: dict[int, list[str]] = {}
+    saved_by_round: list[int] = []
     n = max(1, int(job.cfg.get("speak.retakes", 3)))
     for rnd in range(int(job.cfg.get("speak.retake_rounds", 2))):
-        bad = [ln for ln in todo if v[ln.id][2] != "pass"]
+        bad = [ln for ln in todo if v[ln.id][2] != "pass" and ln.id not in stuck]
+        if rnd:
+            # After a round of new seeds, takes that all miss the same word won't say it with more.
+            now = {ln.id: w for ln in bad if ln.id in retaken and (w := stuck_on(v[ln.id][0]))}
+            if now:
+                stuck.update(now)
+                eg = "; ".join(f"line {i}: {', '.join(w)}" for i, w in list(now.items())[:3])
+                job.log(f"{len(now)} lines miss the same words in every take ({eg}): reworded, not voiced again")
+                bad = [ln for ln in bad if ln.id not in stuck]
         if not bad:
             break
         job.log(f"retakes, round {rnd + 1}: {len(bad)} lines with no take that passed, {n} new takes each")
-        known: dict[str, list[float]] = {}
+        known = {}
         for ln, _, p in items + fitted:
             if scores.get(p, {}).get("sim") is not None:
                 known.setdefault(ln.character, []).append(scores[p]["sim"])
@@ -838,6 +946,14 @@ def run_check(job: Job) -> None:
         items += new
         retaken |= {ln.id for ln in bad}
         v = verdicts()
+        saved_by_round.append(sum(1 for ln in bad if v[ln.id][2] == "pass"))
+    for ln in todo:
+        if ln.id in retaken:
+            ln.fit["retaken"] = True  # (condense won't try the same words with new seeds again)
+        if ln.id in stuck and v[ln.id][2] != "pass":
+            ln.fit["stuck_words"] = stuck[ln.id]
+        else:
+            ln.fit.pop("stuck_words", None)
 
     failed = rescued = 0
     for ln in todo:
@@ -876,11 +992,20 @@ def run_check(job: Job) -> None:
         job.qc["nearly_right_takes"] = rescued
     if retaken:
         job.qc["retakes"] = {"lines": len(retaken), "first_take_failed": first_failed,
-                             "saved": sum(1 for i in retaken if v[i][2] == "pass")}
+                             "saved": sum(1 for i in retaken if v[i][2] == "pass"), "saved_by_round": saved_by_round,
+                             "reworded_instead": len(stuck)}
+    job.qc["check_reused"] = len(reused)
+    if job.cfg.get("speak.check_gender", True):
+        job.qc["takes_wrong_gender"] = sum(1 for _, _, p in items if scores.get(p, {}).get("wrong_gender"))
     job.status(f"{failed} lines with no usable take" if failed else "all lines have a usable take")
 
 
 # fit ----------------------------------------------------------------------------------------
+# What the last listen-back found (and the ducking it asked for) outlives voicing again: after
+# "redo lines" on 3 lines the other lines' listen-back still holds if their audio is the same.
+KEPT_FIT = ("readback_sig", "mix_heard", "mix_wer", "mix_missed", "extra_duck_db")
+
+
 def _plan_fit(job: Job, lines: list[L.Line], rules: F.FitRules) -> list[L.Line]:
     """Each line's window and how its first take compares; the lines needing a
     speed factor or shorter wording. The first take is the one a speed-factor
@@ -892,9 +1017,12 @@ def _plan_fit(job: Job, lines: list[L.Line], rules: F.FitRules) -> list[L.Line]:
         first = _line_dir(job, ln) / "take_0.wav"
         if not (ln.dubbed and ln.en and first.exists()):
             continue
-        measured = F.trim(first)
+        # A take already checked was trimmed then; trimming it again would rewrite it (and its score go stale).
+        measured = media.duration(first) if kept_score(ln, str(first)) else F.trim(first)
         state = F.needs_fit(measured, win[ln.id], ln.duration, rules)
-        ln.fit = {"window": win[ln.id], "measured": round(measured, 3), "state": state or "fits"}
+        old = ln.fit or {}
+        ln.fit = {"window": win[ln.id], "measured": round(measured, 3), "state": state or "fits",
+                  **{k: old[k] for k in KEPT_FIT if k in old}}
         if state:
             plan.append(ln)
     return plan
@@ -1139,6 +1267,10 @@ def _pace(job: Job, ln: L.Line) -> float:
     return max(2.5, rate)
 
 
+COND_TAGS = {"a": "shorter", "b": "shortest", "r": "same words, new seed", "v": "voice bank",
+             "p": "spelled as it sounds"}
+
+
 def run_condense(job: Job) -> None:
     """Lines still in the original language get shorter English that keeps the
     meaning, sized to the time available from the voice's measured pace, then
@@ -1163,6 +1295,7 @@ def run_condense(job: Job) -> None:
     script = T.lead_used(job) in T.SCRIPT_LEADS
     word_for_word = T.verbatim(job)
     rescued = 0
+    wins: dict[str, int] = {}
     seen_texts: dict[str, tuple[L.Line, str]] = {}
     seen_scores: dict[str, dict] = {}
     for rnd in range(rounds):
@@ -1181,7 +1314,9 @@ def run_condense(job: Job) -> None:
             # Came out garbled ("comm" as "con", "Eeny, meeny" as "Do you have any mini?"): reworded
             # around what the voice can't say.
             if missed_by_voice(ln):
-                item["voice_could_not_say"] = missed_by_voice(ln)
+                # Words every take missed first: no seed said them ("Whatchya", a name).
+                stuck = list((ln.fit or {}).get("stuck_words") or [])
+                item["voice_could_not_say"] = stuck + [w for w in missed_by_voice(ln) if w not in stuck]
             heard = list(dict.fromkeys(s_["heard"] for s_ in ln.take_scores.values() if s_.get("heard")))
             if heard and "back-check" in ln.fallback:
                 item["voice_heard_as"] = heard[:3]
@@ -1240,8 +1375,10 @@ def run_condense(job: Job) -> None:
             for ln in todo:
                 alts = [(f"cond{rnd}{k}", short.get(ln.id, {}).get(k)) for k in ("a", "b")]
                 alts = [(tag, t, t, "") for tag, t in alts if t and t != ln.en and tag[-1] in ok.get(ln.id, set())]
-                # Nothing shorter that keeps the meaning: try the current line again with new seeds.
-                alts.append((f"cond{rnd}r", ln.en, ln.en, ""))
+                # Nothing shorter that keeps the meaning: try the current line again with new seeds
+                # (not for a line the check already voiced again: more seeds of it are no use).
+                if not ln.fit.get("retaken"):
+                    alts.append((f"cond{rnd}r", ln.en, ln.en, ""))
                 # Voiced from its own short clip, it came out unclear: the character's voice bank too.
                 bank = prof.refs(ln.character) if ln.character and not ln.voice else []
                 if bank:
@@ -1316,6 +1453,8 @@ def run_condense(job: Job) -> None:
             if chosen is None:
                 continue
             how, p, tempo = chosen
+            tag = COND_TAGS.get(p.name[len(prefix)], "earlier take") if p.name.startswith(prefix) else "earlier take"
+            wins[tag] = wins.get(tag, 0) + 1
             final = d / "final.wav"
             F.time_stretch(p, final, tempo)
             ln.en = texts[str(p)][1]
@@ -1330,6 +1469,9 @@ def run_condense(job: Job) -> None:
         L.save(lines, job.path("lines.json"))
     counts = job.qc.setdefault("fit", {})
     counts["condensed"] = rescued
+    if wins:
+        job.qc["condense_wins"] = wins
+        job.log("condense: " + ", ".join(f"{k} {v}" for k, v in sorted(wins.items(), key=lambda x: -x[1])))
     if script:
         counts["forced"] = _force_fit(job, lines, seen_texts, seen_scores, rules)
     _qc_fallbacks(job, lines)

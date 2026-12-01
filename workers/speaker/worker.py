@@ -135,6 +135,25 @@ def gender_age(args):
     return {"speakers": out, "model": AGE_GENDER}
 
 
+def gender_files(args):
+    """Each file's gender probabilities ({"female", "male", "child"}), for checking a dubbed
+    take is in its character's gender; {} for a clip under a second (too short to tell)."""
+    import torch
+    proc, model = _age_gender()
+    out = []
+    for p in args["paths"]:
+        clip = read_mono(p, 16000)
+        if len(clip) < 16000:
+            out.append({})
+            continue
+        x = proc(clip, sampling_rate=16000)["input_values"][0].reshape(1, -1)
+        with torch.inference_mode():
+            _, _, g = model(torch.from_numpy(x).to(device()))
+        f, m, c = (float(v) for v in g[0].float().cpu().numpy())
+        out.append({"female": round(f, 4), "male": round(m, 4), "child": round(c, 4)})
+    return {"genders": out, "model": AGE_GENDER}
+
+
 def text_similarity(args):
     model = _labse()
     a = [x[0] for x in args["pairs"]]
@@ -159,4 +178,4 @@ def doctor(args):
 
 if __name__ == "__main__":
     serve({"load": load, "info": info, "embed": embed, "embed_files": embed_files, "gender_age": gender_age,
-           "text_similarity": text_similarity, "prefetch": prefetch, "doctor": doctor})
+           "gender_files": gender_files, "text_similarity": text_similarity, "prefetch": prefetch, "doctor": doctor})
