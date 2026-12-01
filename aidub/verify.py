@@ -257,6 +257,13 @@ def verdict(svc, jid: int, choice: str) -> dict:
     rec = j.get("record") or {}
     work = svc.cfg.work / f"job-{jid}"
     msg = ""
+    if choice in ("good", "restore", "redo") and work.exists():
+        # The review as it stands now (changed on the finished dub's review page, maybe): a
+        # later job of this file starts from it (aidub.review.reuse_earlier).
+        try:
+            corrections.save(svc.cfg.appdata, Path(j["path"]).name, jid, work, rec.get("qc") or {})
+        except Exception:
+            pass
     if choice == "good":
         o = _entry(store, jid)
         freed = 0

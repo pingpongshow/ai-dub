@@ -65,12 +65,17 @@ def load_decisions(work: Path) -> dict:
 
 
 def save_decisions(work: Path, d: dict) -> None:
-    """`locked` (the sections marked reviewed) is kept as it was unless `d` has its own."""
-    locks = d["locked"] if "locked" in d else load_decisions(work).get("locked", [])
+    """`locked` (the sections marked reviewed) and `reused` (the choices carried over from an
+    earlier review of the file) are kept as they were unless `d` has its own."""
+    before = load_decisions(work) if "locked" not in d or "reused" not in d else {}
+    locks = d["locked"] if "locked" in d else before.get("locked", [])
+    reused = d["reused"] if "reused" in d else before.get("reused")
     clean = {"regions": [r for r in d.get("regions", []) if isinstance(r, dict) and float(r.get("end", 0)) > float(r.get("start", 0))],
              "cues": {str(k): v for k, v in (d.get("cues") or {}).items() if v in ("keep", "dub")},
              "lines": {str(k): v for k, v in (d.get("lines") or {}).items() if isinstance(v, dict)},
              "locked": clean_locks(locks), "started": bool(d.get("started")), "saved": time.time()}
+    if isinstance(reused, dict) and reused:
+        clean["reused"] = reused
     f = folder(work) / "decisions.json"
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=1))
@@ -197,7 +202,7 @@ def reset_for_redub(work: Path, live: Path) -> None:
     st = json.loads(f.read_text())
     st["done"] = [s for s in st.get("done", []) if s in STEP_NAMES[:STEP_NAMES.index("review")]]
     data = st.setdefault("data", {})
-    for k in ("deliver_swap", "delivered"):
+    for k in ("deliver_swap", "delivered", KEPT_DUB):
         data.pop(k, None)
     if data.get("ingest"):
         data["ingest"]["source"] = str(live)
@@ -216,13 +221,18 @@ def run(job: Job) -> None:
     d = load_decisions(job.work)
     if d.get("started"):
         n = apply(job, lines, d)
+        kept = carry_over(job, lines, d)
         L.save(lines, job.path("lines.json"))
-        job.qc["review"] = {"changes": n, "mode": mode(job)}
-        job.status(f"applied your review ({n} lines changed)")
+        job.qc["review"] = {"changes": n, "mode": mode(job), **({"kept_from_last_dub": len(kept)} if kept else {})}
+        job.status(f"applied your review ({n} lines changed)"
+                   + (f"; {len(kept)} lines keep their English and takes from the last dub" if kept else ""))
         return
+    reused = reuse_earlier(job, lines)
+    if reused:
+        d = load_decisions(job.work)
     flags = needs_look(job, lines)
     m = mode(job)
-    job.qc["review"] = {"flags": len(flags), "mode": m}
+    job.qc["review"] = {"flags": len(flags), "mode": m, **({"reused": reused} if reused else {})}
     if m == "always" or (m == "unsure" and flags):
         job.status("preparing the review screen")
         if draft_english(job, lines):
@@ -230,6 +240,12 @@ def run(job: Job) -> None:
             job.qc["review"]["flags"] = len(flags)
         build_media(job.work, job.state["data"], job.status)
         raise Paused(f"waiting for review: {len(flags)} to check" if flags else "waiting for review")
+    if reused:  # no stop for review, but what you decided last time still holds
+        n = apply(job, lines, d)
+        save_decisions(job.work, {**d, "started": True})
+        L.save(lines, job.path("lines.json"))
+        job.status(f"applied {reused} choices from your earlier review of this file ({n} lines changed)")
+        return
     job.status(f"no review needed ({len(flags)} to check, review {m})")
 
 
@@ -248,6 +264,247 @@ def draft_english(job: Job, lines: list[L.Line]) -> int:
     L.save(lines, job.path("lines.json"))
     shutil.copyfile(job.path("lines.json"), folder(job.work) / BASE)
     return n
+
+
+# Choices from an earlier review of the same file --------------------------------------------------
+REUSE_OVERLAP = 0.5     # an earlier line is this line when they share this much of the longer one ...
+REUSE_TEXT = 0.6        # ... and say much the same (a re-run hears a word or two differently)
+LINE_CHOICE = ("character", "en", "gender", "other_voice")
+
+
+def _similar(a: str, b: str) -> bool:
+    from difflib import SequenceMatcher
+    a, b = re.sub(r"\s+", "", a or ""), re.sub(r"\s+", "", b or "")
+    if not a or not b:
+        return a == b
+    return a == b or SequenceMatcher(None, a, b).ratio() >= REUSE_TEXT
+
+
+def match_line(row: dict, lines: list[L.Line]) -> L.Line | None:
+    """The line of this run that an earlier run's line ({start, end, source_text}) became."""
+    best, most = None, 0.0
+    a, b = float(row.get("start", 0)), float(row.get("end", 0))
+    for ln in lines:
+        share = max(0.0, min(ln.end, b) - max(ln.start, a)) / max(ln.duration, b - a, 1e-3)
+        if share > most:
+            best, most = ln, share
+    if best is None or most < REUSE_OVERLAP or not _similar(best.source_text, str(row.get("source_text") or "")):
+        return None
+    return best
+
+
+def _carried_choice(prof, choice: dict) -> dict:
+    """An earlier line choice as this job can use it: "new:Aiko" made Aiko then, so she is
+    chosen by name now (not made twice); a merged speaker is who they were merged into."""
+    mine = {k: v for k, v in (choice or {}).items() if k in LINE_CHOICE and v}
+    who = str(mine.get("character", ""))
+    if who.startswith("new:") and prof:
+        mine["character"] = prof.by_name(who[4:]) or who
+    elif who and who != "own" and prof:
+        cid = prof.current(who)
+        if cid in prof.characters:
+            mine["character"] = cid
+        else:
+            mine.pop("character")
+    return mine
+
+
+def reuse_earlier(job, lines: list[L.Line]) -> int:
+    """A new job of a file reviewed before starts from that review (kept by aidub.corrections
+    when the dub finished): the songs kept, the subtitles chosen and the speakers given, so
+    the check page's Redo doesn't ask every question again. Regions and subtitles carry over
+    by time (the same file); a line's speaker and English go to the line now at the same time
+    saying much the same. Returns how many choices were carried over (0: none, or the job
+    has decisions of its own already)."""
+    from . import corrections
+    if (job.work / "review" / "decisions.json").exists() or not job.cfg.get("review.reuse_earlier", True):
+        return 0
+    duration = float((job.get("ingest") or {}).get("duration", 0) or 0)
+    saved = corrections.latest_for(job.cfg.appdata, job.src.name, duration)
+    if not saved:
+        return 0
+    old = saved.get("decisions") or {}
+    ai = {r["id"] for r in regions(lines, duration)}
+    regs = []
+    for r in old.get("regions") or []:
+        if isinstance(r, dict):
+            r = dict(r)
+            if r.get("source") == "ai" and r.get("id") not in ai:
+                r["source"] = "user"  # Ai Dub didn't find it this time: it stays, as your mark
+            regs.append(r)
+    keys = {cue_key(q) for q in _english_cues(job)}
+    cues = {k: v for k, v in (old.get("cues") or {}).items() if k in keys}
+    rows: dict[str, list[dict]] = {}
+    for part in ("automatic", "final"):  # (line ids of the review before the dub, or of the finished dub)
+        for row in saved.get(part) or []:
+            rows.setdefault(str(row.get("id")), []).append(row)
+    chosen: dict[str, dict] = {}
+    for lid, choice in (old.get("lines") or {}).items():
+        mine = _carried_choice(job.profile, choice)
+        if not mine:
+            continue
+        for row in rows.get(str(lid), []):
+            ln = match_line(row, lines)
+            if ln is not None and str(ln.id) not in chosen:
+                chosen[str(ln.id)] = mine
+                break
+    n = sum(1 for r in regs if r.get("source") != "hidden") + len(cues) + len(chosen)
+    if not n:
+        return 0
+    save_decisions(job.work, {"regions": regs, "cues": cues, "lines": chosen, "locked": [], "reused": {
+        "job": saved.get("job"), "count": n, "at": time.time(), "regions": [r.get("id") for r in regs],
+        "cues": sorted(cues), "lines": sorted(chosen, key=int)}})
+    job.log(f"{n} choices from the review of job {saved.get('job')} (same file) carried over")
+    return n
+
+
+# What a redub keeps from the dub before it ------------------------------------------------------------
+# A redub with a few changes once translated, voiced and checked every line again (2-4 hours).
+# Now a line nothing changed keeps its English and takes: same times and words, still speech,
+# the same speaker and voice, no new English of yours, outside every region or subtitle whose
+# choice changed, and not in a reviewed section (those are kept by keep_locked already).
+PREV_LINES = "prev-lines.json"
+PREV_TAKES = "prev_lines"
+PREV_DECISIONS = "prev-decisions.json"
+KEPT_DUB = "kept_from_last_dub"
+CARRIED = ("en", "en_short", "take", "take_scores", "fit", "voice", "voice_note", "check_note", "fallback")
+
+
+def keep_last_dub(work: Path, applied: dict | None) -> int:
+    """Before a redub: the dub's voiced lines and their takes set aside where the reset leaves
+    them, with the review choices that dub was made with (`applied`). Returns how many lines."""
+    d = folder(work)
+    shutil.rmtree(d / PREV_TAKES, ignore_errors=True)
+    for name in (PREV_LINES, PREV_DECISIONS):
+        (d / name).unlink(missing_ok=True)
+    if not (work / "lines.json").exists() or not (work / "lines").is_dir():
+        return 0
+    voiced = [ln for ln in L.load(work / "lines.json") if ln.kind == L.SPEECH and ln.en and ln.take and not ln.fallback]
+    if not voiced:
+        return 0
+    shutil.move(str(work / "lines"), str(d / PREV_TAKES))
+    L.save(voiced, d / PREV_LINES)
+    applied = applied or {}
+    (d / PREV_DECISIONS).write_text(json.dumps({"regions": applied.get("regions") or [], "cues": applied.get("cues") or {},
+                                                "lines": applied.get("lines") or {}}, ensure_ascii=False))
+    return len(voiced)
+
+
+def _region_key(r: dict) -> tuple:
+    return (round(float(r.get("start", 0)), 2), round(float(r.get("end", 0)), 2), r.get("action", "keep"), r.get("kind", ""))
+
+
+def changed_spans(old: dict, new: dict, cue_span) -> list[tuple[float, float]]:
+    """Where two sets of review choices differ: regions added, removed or moved, and subtitles
+    whose keep or dub changed. `cue_span(key)` gives a subtitle's (start, end)."""
+    a = {_region_key(r): r for r in old.get("regions") or [] if isinstance(r, dict)}
+    b = {_region_key(r): r for r in new.get("regions") or [] if isinstance(r, dict)}
+    out = [(float(r["start"]), float(r["end"])) for k, r in {**a, **b}.items() if (k in a) != (k in b)]
+    oc, nc = old.get("cues") or {}, new.get("cues") or {}
+    out += [cue_span(k) for k in set(oc) | set(nc) if oc.get(k) != nc.get(k)]
+    return out
+
+
+def _choice(d: dict, lid: int) -> dict:
+    c = (d.get("lines") or {}).get(str(lid)) or {}
+    return {k: c.get(k) for k in LINE_CHOICE if c.get(k)}
+
+
+def untouched(ln: L.Line, old: dict, new: dict, spans: list[tuple[float, float]], locks: list[dict]) -> bool:
+    """Nothing about this line differs between the choices the dub was made with and the new ones."""
+    return (not is_locked(ln, locks) and _choice(old, ln.id) == _choice(new, ln.id)
+            and not any(_overlap(ln, a, b) > 0.2 for a, b in spans))
+
+
+def _same_voice(ln: L.Line, p: L.Line, house: bool) -> bool:
+    # (A line whose own clip came out unclear was voiced from the voice bank: it starts from its
+    # own clip again here, and would end the same way.)
+    return house or ln.voice == p.voice or (not ln.voice and p.voice_note.startswith("voice bank (its own clip"))
+
+
+def _cue_spans(job) -> dict[str, tuple[float, float]]:
+    return {cue_key(q): (q.start, q.end) for q in _english_cues(job)}
+
+
+def _cue_span(cues: dict):
+    def span(k: str) -> tuple[float, float]:
+        if k in cues:
+            return cues[k]
+        try:
+            return float(k), float(k) + 1.0
+        except ValueError:
+            return 0.0, 0.0
+    return span
+
+
+def carry_over(job, lines: list[L.Line], d: dict) -> set[int]:
+    """After a redub's choices are applied: each line nothing changed gets its English and its
+    takes back from the dub before (en_from "kept"), listed in the job's state for the steps
+    after (kept_from_last_dub). The rest of what was set aside goes."""
+    rv = job.work / "review"
+    f = rv / PREV_LINES
+    if not f.exists():
+        job.state["data"].pop(KEPT_DUB, None)
+        return set()
+    prev = {ln.id: ln for ln in L.load(f)}
+    old = json.loads((rv / PREV_DECISIONS).read_text()) if (rv / PREV_DECISIONS).exists() else {}
+    spans = changed_spans(old, d, _cue_span(_cue_spans(job)))
+    locks = d.get("locked") or []
+    try:
+        from . import house
+        in_house = house.mode(job) == "house"
+    except Exception:
+        in_house = False
+    kept: set[int] = set()
+    for ln in lines:
+        p = prev.get(ln.id)
+        if (p is None or ln.kind != L.SPEECH or round(ln.start, 2) != round(p.start, 2) or round(ln.end, 2) != round(p.end, 2)
+                or ln.source_text != p.source_text or ln.character != p.character or not _same_voice(ln, p, in_house)
+                or not untouched(ln, old, d, spans, locks)):
+            continue
+        src = rv / PREV_TAKES / f"{ln.id:05d}"
+        if not src.is_dir():
+            continue
+        dst = job.work / "lines" / src.name
+        shutil.rmtree(dst, ignore_errors=True)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        for k in CARRIED:
+            setattr(ln, k, json.loads(json.dumps(getattr(p, k))))
+        ln.en_from = "kept"
+        kept.add(ln.id)
+    shutil.rmtree(rv / PREV_TAKES, ignore_errors=True)
+    f.unlink(missing_ok=True)
+    (rv / PREV_DECISIONS).unlink(missing_ok=True)
+    job.set(KEPT_DUB, sorted(kept))
+    job.log(f"redub: {len(kept)} of {len(prev)} voiced lines keep their English and takes; the rest are made again")
+    return kept
+
+
+def kept_from_last_dub(job) -> set[int]:
+    """The lines a redub keeps as the dub before had them (English, takes, check scores): the
+    translate step leaves them alone (no new English, not joined or split), voicing and
+    checking skip them."""
+    return {int(x) for x in (job.get(KEPT_DUB) or [])}
+
+
+def redub_plan(cfg, row: dict, prof, decisions: dict) -> dict:
+    """How many spoken lines a redub with these choices voices again and how many keep their
+    takes, for the review page to say before you press it. (Before the choices are applied:
+    a speaker merge can add a few.)"""
+    work = cfg.work / f"job-{row['id']}"
+    if not (work / "lines.json").exists():
+        return {"again": 0, "kept": 0, "locked": 0}
+    lines = L.load(work / "lines.json")
+    job = Job(cfg, row["id"], Path(row["path"]), prof, row.get("options") or {})
+    old = (row.get("record") or {}).get("review_decisions") or {}
+    spans = changed_spans(old, decisions, _cue_span(_cue_spans(job)))
+    locks = load_decisions(work).get("locked") or []
+    speech = [ln for ln in lines if ln.kind == L.SPEECH]
+    locked = sum(1 for ln in speech if is_locked(ln, locks))
+    kept = sum(1 for ln in speech if ln.en and ln.take and not ln.fallback and untouched(ln, old, decisions, spans, locks)
+               and (work / "lines" / f"{ln.id:05d}").is_dir())
+    return {"again": len(speech) - kept - locked, "kept": kept, "locked": locked}
 
 
 # What needs a look ---------------------------------------------------------------------------
@@ -465,10 +722,17 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
                 changed.add(ln.id)
     new_chars: dict[str, str] = {}
     by_id = {ln.id: ln for ln in lines}
+    learn = bool(getattr(job, "cfg", None) and job.cfg.get("review.learn_speakers", True))
     for lid, choice in (d.get("lines") or {}).items():
         ln = by_id.get(int(lid))
+        was = ln.character if ln else ""
         if ln and prof and choose_voice(prof, ln, choice, new_chars):
             changed.add(ln.id)
+            if learn and was and ln.character != was:
+                try:
+                    learn_move(job, prof, ln, was)
+                except Exception as exc:  # worth having, not worth stopping the dub over
+                    job.log(f"speaker change not learned: {exc}")
     if prof:
         prof.save()
     log = []
@@ -485,6 +749,33 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
 
 def cue_key(q) -> str:
     return f"{q.start:.2f}"
+
+
+def line_print(job, ln: L.Line) -> list[float]:
+    """A line's voiceprint from the speaker turns under it (diarization keeps one per turn):
+    the per-line prints of the voice bank step aren't kept."""
+    from . import speakers
+    segs = (job.get("diarization") or {}).get("segments") or []
+    embs, weights = [], []
+    for s in segs:
+        o = min(ln.end, float(s["end"])) - max(ln.start, float(s["start"]))
+        if o > 0 and s.get("emb") and (not ln.speaker or s.get("speaker") == ln.speaker):
+            embs.append(s["emb"])
+            weights.append(o)
+    return speakers.mean_embedding(embs, weights) if embs else []
+
+
+def learn_move(job, prof, ln: L.Line, was: str) -> bool:
+    """You gave a line to B that Ai Dub gave to A: its voiceprint becomes an example of B, and
+    a "not A" note, so a later episode doesn't match that voice to A again (Profile.match).
+    True when there was a voiceprint to learn from."""
+    emb = line_print(job, ln)
+    if not emb or ln.character not in prof.characters or was not in prof.characters:
+        return False
+    prof.note_move(was, ln.character, emb, episode=job.src.name, line=ln.id)
+    job.log(f"line {ln.id}: learned it is {prof.characters[ln.character].get('name', ln.character)}, "
+            f"not {prof.characters[was].get('name', was)}")
+    return True
 
 
 # The data for the page -------------------------------------------------------------------------------
@@ -665,7 +956,7 @@ def view(cfg, row: dict, prof) -> dict:
                       "text": q.text or q.raw.replace("\n", " "), "kind": q.kind, "italic": q.style == "italic"}
                      for q in cues],
             "lines": [{"id": ln.id, "start": round(ln.start, 2), "end": round(ln.end, 2), "kind": ln.kind,
-                       "character": ln.character, "english": ln.english_ref, "draft": ln.en_draft, "doubt": ln.en_doubt,
+                       "character": ln.character, "speaker": ln.speaker, "scene": ln.scene, "english": ln.english_ref, "draft": ln.en_draft, "doubt": ln.en_doubt,
                        "source": ln.source_text,
                        "sung": ln.sung, "voice_note": ln.voice_note, "kept_why": ln.kept_why, "decided": ln.decided,
                        "fallback": ln.fallback if redub else "", "en": ln.en if redub else "",

@@ -4,8 +4,9 @@ A show's opening and ending theme are the same recording in every episode, so a
 stretch of this episode's sound that also plays in the episode next to it is a
 titles sequence. Audio fingerprints in the Philips (Haitsma-Kalker) style, 32
 bits a frame from the energy differences of 33 bands, are compared over the
-first and last minutes. Everything runs locally; the siblings' fingerprints are
-cached in the show's profile folder.
+first and last minutes. Stretches you marked to keep in every episode (show rules)
+are looked for in the whole episode. Everything runs locally; the siblings'
+fingerprints are cached in the show's profile folder.
 """
 
 from __future__ import annotations
@@ -170,27 +171,41 @@ def save_rule(job, start: float, end: float, kind: str, label: str = "") -> dict
     return rule
 
 
+RULE_WINDOW_S = 600.0   # show rules are looked for in the whole episode, this much at a time ...
+RULE_OVERLAP_S = 120.0  # ... the windows overlapping by this much, so no match falls between two
+
+
+def windows(duration: float, size: float = RULE_WINDOW_S, overlap: float = RULE_OVERLAP_S) -> list[tuple[float, float]]:
+    """(start, seconds) stretches covering 0..duration."""
+    out, at = [], 0.0
+    while True:
+        out.append((at, min(size, max(0.0, duration - at))))
+        if at + size >= duration:
+            return out
+        at += size - overlap
+
+
 def match_rules(job) -> list[tuple[float, float, dict]]:
-    """Where this episode plays the stretches the user marked on other episodes."""
+    """Where this episode plays the stretches the user marked on other episodes: anywhere in it
+    (an insert song comes back mid-episode; an opening can follow a long cold open). The
+    episode's fingerprint is cheap, so it is made in windows rather than read whole."""
     prof = job.profile
     rules = ((prof.data.get("rules") or {}).get("regions") or []) if prof else []
-    if not rules:
+    prints = [(r, np.load(rule_file(prof, r["id"]))) for r in rules if rule_file(prof, r["id"]).exists()]
+    if not prints:
         return []
     duration = float(job["ingest"]["duration"])
     source = job.path("audio", "source.wav")
-    end_at = max(0.0, duration - END_S)
-    windows = [(0.0, fingerprint(_part(source, 0.0, START_S))), (end_at, fingerprint(_part(source, end_at, END_S)))]
+    found: dict[str, list[tuple[float, float]]] = {}
+    for at, seconds in windows(duration):
+        mine = fingerprint(_part(source, at, seconds))
+        for r, fp in prints:
+            need = min(MIN_RUN_S, 0.6 * float(r.get("seconds", MIN_RUN_S)))
+            found.setdefault(r["id"], []).extend((a + at, min(b + at, duration)) for a, b in common(mine, fp, need))
     out = []
-    for r in rules:
-        f = rule_file(prof, r["id"])
-        if not f.exists():
-            continue
-        fp = np.load(f)
-        need = min(MIN_RUN_S, 0.6 * float(r.get("seconds", MIN_RUN_S)))
-        for at, mine in windows:
-            for a, b in common(mine, fp, need):
-                out.append((round(a + at, 2), round(min(b + at, duration), 2), r))
-    return out
+    for r, _ in prints:
+        out += [(round(a, 2), round(b, 2), r) for a, b in merge(found.get(r["id"], []))]
+    return sorted(out, key=lambda x: x[0])
 
 
 def find(job) -> list[list[float]]:

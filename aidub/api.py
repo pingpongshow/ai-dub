@@ -77,7 +77,7 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
         return {"version": __version__, "ui": UI_BUILD, "gpu": {"present": g.present, "name": g.name, "total_mb": g.total_mb,
                                                 "used_mb": g.used_mb, "processes": g.processes},
                 "workers": installed, "steps": [{"name": s, "title": TITLES[s]} for s in STEP_NAMES],
-                "counts": _counts(), "paused": svc.paused}
+                "counts": _counts(), "paused": svc.paused, "draining": svc.draining}
 
     def _counts() -> dict:
         """What the header shows: jobs in the queue, and what waits for the user."""
@@ -172,7 +172,7 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
     def _job_view(j: dict) -> dict:
         live = svc.live.get(j["id"], {})
         out = {**j, "live": live, "step_title": TITLES.get(j.get("step", ""), j.get("step", ""))}
-        if j["status"] == J.FAILED:
+        if j["status"] in (J.FAILED, J.CANCELLED):
             out["work_bytes"] = svc.work_size(j["id"])
         return out
 
@@ -280,6 +280,16 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
         svc.retry(jid)
         return {"ok": True}
 
+    @app.post("/api/jobs/{jid}/rerun")
+    def rerun(jid: int, body: dict = Body(...)):
+        """Run a job again from a step ({"from": "translate"}): that step and the ones after it."""
+        try:
+            return {"ok": True, "message": svc.rerun(jid, str(body.get("from", "")))}
+        except KeyError:
+            bad(404, "no such job")
+        except (ValueError, OSError) as exc:
+            bad(409, str(exc))
+
     @app.post("/api/jobs/{jid}/start-now")
     def start_now(jid: int, on: bool = Body(True, embed=True)):
         try:
@@ -362,6 +372,13 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
             bad(404, "no such job")
         except (ValueError, OSError) as exc:
             bad(409, str(exc))
+
+    @app.post("/api/jobs/{jid}/review/redub-plan")
+    def review_redub_plan(jid: int, body: dict = Body(...)):
+        try:
+            return svc.redub_plan(jid, body)
+        except KeyError:
+            bad(404, "no such job")
 
     @app.post("/api/jobs/{jid}/review/hold")
     def review_hold(jid: int):
@@ -447,7 +464,8 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
         p = _profile(slug)
         chars = []
         for cid, ch in p.characters.items():
-            chars.append({"id": cid, **{k: v for k, v in ch.items() if k not in ("embedding", "house")},
+            chars.append({"id": cid, **{k: v for k, v in ch.items() if k not in ("embedding", "house", "examples", "not_examples")},
+                          "review_examples": len(ch.get("examples") or []), "review_not": len(ch.get("not_examples") or []),
                           "house": {k: v for k, v in (ch.get("house") or {}).items() if k != "embedding"} or None,
                           "refs": [{k: v for k, v in r.items() if k != "embedding"} for r in ch.get("refs", [])],
                           "clean_seconds": round(p.clean_seconds(cid), 1)})
@@ -649,12 +667,21 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
     # Queue pause ------------------------------------------------------------------------------
     @app.get("/api/queue")
     def queue_state():
-        return {"paused": svc.paused}
+        return {"paused": svc.paused, "draining": svc.draining}
 
     @app.post("/api/queue")
     def queue_set(paused: bool = Body(..., embed=True)):
         svc.set_paused(paused)
-        return {"paused": svc.paused}
+        return {"paused": svc.paused, "draining": svc.draining}
+
+    # Restarting when idle: pause after this step, then wait until nothing runs.
+    @app.post("/api/queue/drain")
+    def queue_drain():
+        return svc.drain()
+
+    @app.get("/api/queue/idle")
+    def queue_idle():
+        return svc.idle()
 
     # Recent events, for the header's notifications -------------------------------------------------
     @app.get("/api/events")

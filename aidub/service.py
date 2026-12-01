@@ -20,6 +20,10 @@ from .profiles import Profiles, guess_name
 log = logging.getLogger("aidub")
 
 
+class Drained(Exception):
+    """The running job stopped between two steps for a restart (Service.drain)."""
+
+
 LINE_VOICE_MIN_S = 1.5   # shorter than this, a clip gives the voice model too little to go by
 
 
@@ -170,14 +174,104 @@ class Service:
                 self._current.kill_worker()
 
     def _finish_cancel(self, jid: int) -> None:
-        shutil.rmtree(self.cfg.work / f"job-{jid}", ignore_errors=True)
-        self.store.update(jid, status=J.CANCELLED, finished=time.time(), message="cancelled")
+        """Stopped, its working folder kept: Retry carries on from the last finished step
+        (Remove deletes the folder)."""
+        self.store.update(jid, status=J.CANCELLED, finished=time.time(), message=self._cancelled_message(jid))
+
+    def _cancelled_message(self, jid: int) -> str:
+        state = self.cfg.work / f"job-{jid}" / "state.json"
+        try:
+            done = json.loads(state.read_text()).get("done", []) if state.exists() else []
+        except ValueError:
+            done = []
+        if not done:
+            return "cancelled"
+        return f"cancelled after '{pipeline.TITLES.get(done[-1], done[-1])}': Retry carries on from there"
 
     def retry(self, jid: int) -> None:
         j = self.store.get(jid)
         if j and j["status"] in (J.FAILED, J.CANCELLED) and not self.store.active_for(j["path"]):
             self.store.update(jid, status=J.QUEUED, message="retrying", progress=0)
             self._wake.set()
+
+    def rerun(self, jid: int, step: str) -> str:
+        """Run a job again from one of its steps: what that step and the ones after it made is
+        deleted, the steps before it are kept, and it goes to the front of the queue. A dub
+        waiting for its check gets its original back first."""
+        from . import review, verify
+        from .pipeline import STEP_NAMES
+        j = self.store.get(jid)
+        if not j:
+            raise KeyError(jid)
+        if step not in STEP_NAMES:
+            raise ValueError("choose a step to run again from")
+        if j["status"] not in (J.FAILED, J.DONE, J.CANCELLED, J.REVIEW, J.SKIPPED):
+            raise ValueError("only a stopped, failed or finished episode can be run again from a step")
+        if j["status"] != J.REVIEW and self.store.active_for(j["path"]):
+            raise ValueError("this file is already in the queue")
+        work = self.cfg.work / f"job-{jid}"
+        rec = j.get("record") or {}
+        state = work / "state.json"
+        if not state.exists() and STEP_NAMES.index(step) > 0:
+            raise ValueError("this episode's working files are gone: run it from the start, or add it again")
+        if j["status"] == J.DONE:
+            if rec.get("verify") != "pending":
+                raise ValueError("this dub's working files are gone: add the episode again")
+            verify.put_back(self.store, jid)
+        i = STEP_NAMES.index(step)
+        if i == 0:
+            keep = {"job.log"}
+            for p in (work.iterdir() if work.exists() else []):
+                if p.name not in keep:
+                    shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+        else:
+            at_review = STEP_NAMES.index("review")
+            if i <= at_review + 1 and review.can_redub(work):
+                # Back to the lines as they reached the review; everything made after it goes.
+                if i < at_review:
+                    # The analysis changes, so line numbers may too: the review's choices come
+                    # back by time from the saved corrections (aidub.review.reuse_earlier).
+                    from . import corrections
+                    try:
+                        corrections.save(self.cfg.appdata, Path(j["path"]).name, jid, work, rec.get("qc") or {})
+                    except Exception as exc:
+                        log.warning("corrections of job %s not kept: %s", jid, exc)
+                review.reset_for_redub(work, Path(j["path"]))
+                if i < at_review:
+                    for name in (review.BASE, review.KEPT, "decisions.json"):
+                        (work / "review" / name).unlink(missing_ok=True)
+                elif step == "review":
+                    review.save_decisions(work, {**review.load_decisions(work), "started": False})
+            elif i > at_review + 1:
+                kept = review.kept_names(work)
+                if kept is not None:
+                    keep = kept | {"review", "lines", "lines.json", "state.json", "job.log"}
+                    for p in work.iterdir():
+                        if p.name not in keep:
+                            shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
+                if i <= STEP_NAMES.index("speak"):
+                    shutil.rmtree(work / "lines", ignore_errors=True)  # the takes are that step's
+            st = json.loads(state.read_text())
+            st["done"] = [x for x in st.get("done", []) if x in STEP_NAMES[:i]]
+            data = st.setdefault("data", {})
+            for k in ("deliver_swap", "delivered"):
+                data.pop(k, None)
+            if data.get("ingest"):
+                data["ingest"]["source"] = j["path"]
+            tmp = state.with_suffix(".tmp")
+            tmp.write_text(json.dumps(st, ensure_ascii=False))
+            tmp.replace(state)
+        opts = dict(j.get("options") or {})
+        if step == "review":
+            opts["review"] = "always"  # run again from the review: it stops there
+        rec.pop("verify", None)
+        rec.pop("error", None)
+        self.store.update(jid, options=opts, record=rec, finished=None, progress=0)
+        self.store.requeue_front(jid)
+        msg = f"running again from '{pipeline.TITLES[step]}'"
+        self.store.update(jid, message=msg)
+        self._wake.set()
+        return msg
 
     def remove(self, jid: int) -> None:
         j = self.store.get(jid)
@@ -324,6 +418,7 @@ class Service:
             raise ValueError("this file is already in the queue")
         review.save_decisions(work, {**decisions, "started": True})
         kept = review.keep_locked(work)
+        review.keep_last_dub(work, rec.get("review_decisions"))  # lines nothing changed keep their takes
         verify.put_back(self.store, jid)
         review.reset_for_redub(work, Path(j["path"]))
         rec["verify"] = ""
@@ -334,6 +429,14 @@ class Service:
         self._wake.set()
         return "the original is back; dubbing again with your changes" + (
             f" ({kept} lines in reviewed sections stay as they are)" if kept else "")
+
+    def redub_plan(self, jid: int, decisions: dict) -> dict:
+        """How many lines a redub with these choices would voice again (the review page asks first)."""
+        from . import review
+        j = self.store.get(jid)
+        if not j:
+            raise KeyError(jid)
+        return review.redub_plan(self.cfg, j, self.profiles.get(j["profile"]), decisions)
 
     def redo_lines(self, jid: int, changes: dict[int, dict]) -> str:
         """Voice a few lines of a finished dub again (with new English or speaker), keeping
@@ -462,6 +565,7 @@ class Service:
 
     # Runner ---------------------------------------------------------------------------------
     def start(self) -> None:
+        self._end_drain()
         self.store.recover()
         for j in self.store.list({J.QUEUED, J.WAITING}):
             self._to_check.put(j["id"])
@@ -510,9 +614,46 @@ class Service:
         self.store.update(jid, options={**opts, **({"start_now": True} if on else {})})
         self._wake.set()
 
+    # Stopping for a restart: nothing new starts, the running job stops between two steps.
+    @property
+    def draining(self) -> bool:
+        f = self._pause_file()
+        try:
+            return bool(json.loads(f.read_text()).get("drain")) if f.exists() else False
+        except Exception:
+            return False
+
+    def drain(self) -> dict:
+        """Pause after this step: the queue pauses (titles marked Start now too) and the running
+        job stops when its current step is done, back in the queue at the front, to carry on
+        from the next step. For a restart: GET /api/queue/idle says when nothing runs. After
+        the restart the queue is as it was before (paused or not)."""
+        f = self._pause_file()
+        was = self.paused if not self.draining else bool(json.loads(f.read_text()).get("was_paused"))
+        f.write_text(json.dumps({"paused": True, "drain": True, "was_paused": was, "at": time.time()}))
+        self._wake.set()
+        return self.idle()
+
+    def idle(self) -> dict:
+        cur = self._current
+        running = None
+        if cur is not None:
+            running = {"id": cur.id, "step": cur.step, "title": pipeline.TITLES.get(cur.step, cur.step), "path": str(cur.src)}
+        return {"idle": cur is None, "draining": self.draining, "paused": self.paused, "running": running}
+
+    def _end_drain(self) -> None:
+        """After a restart: the queue as it was before the drain."""
+        f = self._pause_file()
+        try:
+            st = json.loads(f.read_text()) if f.exists() else {}
+        except Exception:
+            return
+        if st.get("drain"):
+            self.set_paused(bool(st.get("was_paused")))
+
     def _loop(self) -> None:
         while not self._stop.is_set():
-            j = self.store.next_up(self.paused)
+            j = None if self.draining else self.store.next_up(self.paused)
             if not j:
                 self._wake.wait(timeout=5)
                 self._wake.clear()
@@ -532,6 +673,8 @@ class Service:
         prof = self.profiles.get(j["profile"]) or self.profiles.get_or_create(j["profile"])
 
         def on_status(d: dict) -> None:
+            if "step_index" in d and self.draining:
+                raise Drained()  # a step is about to start: the one before it is saved
             self.live[jid] = {**self.live.get(jid, {}), **d, "t": time.time()}
             fields = {"step": d.get("step", ""), "message": d.get("message", "")}
             if d.get("waiting") is True:
@@ -582,19 +725,23 @@ class Service:
             job.remove_work()
             self.store.update(jid, status=J.SKIPPED, finished=time.time(), message=f"skipped: {exc}",
                               record=pipeline.record(job))
+        except Drained:
+            job.log(f"stopped before '{pipeline.TITLES.get(job.step, job.step)}' for a restart; continues from there")
+            self.store.requeue_front(jid)
+            self.store.update(jid, message=f"stopped for a restart; continues from '{pipeline.TITLES.get(job.step, job.step)}'")
         except Cancelled:
             if self._stop.is_set():
                 job.log("stopped by shutdown; will resume")
                 return
-            job.remove_work()
-            self.store.update(jid, status=J.CANCELLED, finished=time.time(), message="cancelled")
+            job.log("cancelled; the working files are kept for Retry")
+            self._finish_cancel(jid)
         except Exception as exc:
             if self._stop.is_set():
                 job.log("stopped by shutdown; will resume")
                 return
             if cancel.is_set():  # a killed worker surfaces as an error; it was a cancel
-                job.remove_work()
-                self.store.update(jid, status=J.CANCELLED, finished=time.time(), message="cancelled")
+                job.log("cancelled; the working files are kept for Retry")
+                self._finish_cancel(jid)
                 return
             job.log(traceback.format_exc())
             msg = f"failed at '{pipeline.TITLES.get(job.step, job.step)}': {exc}"

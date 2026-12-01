@@ -32,7 +32,10 @@ def save(appdata: Path, name: str, job_id: int | str, work: Path, qc: dict) -> P
     base, final = work / "review" / "base-lines.json", work / "lines.json"
     if not base.exists() or not final.exists():
         return None
-    data = {"name": name, "job": job_id, "saved": time.time(),
+    state = work / "state.json"
+    data_now = (json.loads(state.read_text()).get("data") or {}) if state.exists() else {}
+    ing = data_now.get("ingest") or {}
+    data = {"name": name, "job": job_id, "saved": time.time(), "duration": float(ing.get("duration", 0) or 0),
             "automatic": [_row(x) for x in json.loads(base.read_text())],
             "final": [_row(x) for x in json.loads(final.read_text())],
             "changes": qc.get("review_changes") or []}
@@ -82,6 +85,31 @@ def compare(saved: dict, lines: list[dict]) -> dict:
                                                 "final": x["kind"], "english": x.get("english_ref", "")})
     return {"name": saved.get("name"), "lines": same, "wrong_before": wrong_before, "wrong_now": wrong_now,
             "should_dub": missed, "should_keep": extra}
+
+
+DURATION_S = 2.0   # the same file, as far as length goes: a re-encode trims a frame or two
+
+
+def latest_for(appdata: Path, name: str, duration: float = 0.0, skip_job: int | str | None = None) -> dict | None:
+    """The most recent reviewed corrections of this file (same name, and same length when both
+    are known), for a new job of it to start from: the check page's Redo queues a fresh job
+    that would otherwise ask every question of the review again."""
+    best = None
+    d = folder(appdata)
+    if not d.exists():
+        return None
+    for p in d.glob("job-*.json"):
+        try:
+            s = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if s.get("name") != name or not s.get("decisions") or (skip_job is not None and str(s.get("job")) == str(skip_job)):
+            continue
+        if duration and s.get("duration") and abs(float(s["duration"]) - duration) > DURATION_S:
+            continue
+        if best is None or float(s.get("saved", 0)) > float(best.get("saved", 0)):
+            best = s
+    return best
 
 
 def load_all(appdata: Path) -> list[dict]:

@@ -18,6 +18,7 @@ from pathlib import Path
 from . import speakers
 
 _lock = threading.RLock()
+MOVES_KEPT = 30   # voiceprints of lines moved on the review page, kept per character (newest)
 SEASON = re.compile(r"^(season|series|s)\s*\d+$|^specials?$", re.I)
 EPISODE_TAIL = re.compile(r"\s*[-–]\s*S\d+E\d+.*$|\s*S\d+E\d+.*$|\s*-\s*\d{1,4}\s*(\[.*)?$", re.I)
 
@@ -91,17 +92,40 @@ class Profile:
         return cid
 
     def match(self, embedding: list[float], threshold: float, exclude: set[str] | None = None) -> tuple[str | None, float]:
+        """The character this voiceprint sounds most like. Lines you moved on the review page
+        count: a line given to B is an example of B's voice, and a voice more like a line you
+        took away from A than like A itself, and like it enough to match, isn't A."""
         best, score = None, -1.0
         for cid, ch in self.characters.items():
             if exclude and cid in exclude:
                 continue
             vec = ch.get("embedding") or (self.characters.get(ch.get("voice_of") or "", {}).get("embedding"))
-            if not vec or not embedding:
+            if not embedding or not (vec or ch.get("examples")):
                 continue
-            s = speakers.cosine(vec, embedding)
+            own = speakers.cosine(vec, embedding) if vec else -1.0
+            s = max([own] + [speakers.cosine(x["embedding"], embedding) for x in ch.get("examples") or [] if x.get("embedding")])
+            nots = [speakers.cosine(x["embedding"], embedding) for x in ch.get("not_examples") or [] if x.get("embedding")]
+            if nots and max(nots) >= max(threshold, own):
+                continue
             if s > score:
                 best, score = cid, s
         return (best, score) if score >= threshold else (None, score)
+
+    def note_move(self, frm: str, to: str, embedding: list[float], episode: str = "", line: int | None = None) -> None:
+        """A line you gave to `to` that Ai Dub had given to `frm`: its voiceprint is kept as an
+        example of `to` and a "not `frm`" note (each the latest MOVES_KEPT). Noting the same
+        line again (a redub applies the review again) replaces the earlier note."""
+        entry = {"embedding": [round(float(v), 5) for v in embedding], "episode": episode, "line": line, "added": time.time()}
+        for cid, key, extra in ((to, "examples", {"from": frm}), (frm, "not_examples", {"to": to})):
+            ch = self.characters.get(cid)
+            if ch is None:
+                continue
+            rows = [x for x in ch.get(key) or [] if (x.get("episode"), x.get("line")) != (episode, line)]
+            ch[key] = (rows + [{**entry, **extra}])[-MOVES_KEPT:]
+        # The same line was moved away from `to` before: it isn't "not `to`" any more.
+        back = self.characters.get(to)
+        if back is not None and back.get("not_examples"):
+            back["not_examples"] = [x for x in back["not_examples"] if (x.get("episode"), x.get("line")) != (episode, line)]
 
     def by_name(self, name: str) -> str | None:
         key = name.strip().lower()
@@ -165,6 +189,11 @@ class Profile:
                 r["file"] = str(dst.relative_to(self.root))
         if b.get("embedding"):
             self.update_embedding(keep, b["embedding"], float(b.get("embedding_weight", 1.0)))
+        # Lines moved to either are examples of both now; a line moved between the two of them
+        # says nothing any more about who it isn't.
+        a["examples"] = ((a.get("examples") or []) + (b.get("examples") or []))[-MOVES_KEPT:]
+        a["not_examples"] = [x for x in (a.get("not_examples") or []) + (b.get("not_examples") or [])
+                             if x.get("to") not in (keep, other)]
         a.setdefault("aliases", []).append(b.get("name", other))
         self.data.setdefault("merged", {})[other] = keep  # lines of a job in progress still name `other`
         for ch in self.characters.values():
