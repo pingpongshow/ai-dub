@@ -216,3 +216,46 @@ def resample(data: np.ndarray, sr: int, target: int) -> np.ndarray:
 def duration(path: str | Path) -> float:
     info = sf.info(str(path))
     return info.frames / float(info.samplerate)
+
+
+# Audio kept while a job waits ----------------------------------------------------------------
+# A job waiting on the review screen keeps its audio for days: a two-hour 5.1 film's
+# source.wav alone is 8 GB as 32-bit float. These files are only read back after the review
+# (read_wav gives 16-bit as the same floats), never written again, and 16 bits (96 dB) is
+# past what the film's own lossy audio holds, so they are kept as 16-bit PCM. The
+# separator's stems stay as they are: the mix works from them.
+COMPACT = ("source.wav", "dialogue.wav", "dialogue16k.wav")
+BLOCK = 1 << 20  # frames at a time: a film's audio is never in memory whole
+
+
+def compact_wav(path: str | Path) -> int:
+    """Rewrite a float WAV as 16-bit PCM in place; bytes saved. A file with samples past
+    full scale (decoded lossy audio can overshoot) stays float: 16 bits would clip them."""
+    path = Path(path)
+    try:
+        info = sf.info(str(path))
+    except Exception:
+        return 0
+    if info.subtype not in ("FLOAT", "DOUBLE") or not info.frames:
+        return 0
+    for block in sf.blocks(str(path), blocksize=BLOCK, dtype="float32", always_2d=True):
+        if block.size and float(np.abs(block).max()) > 1.0:
+            return 0
+    before = path.stat().st_size
+    tmp = path.with_name(path.name + ".tmp")
+    fmt = "RF64" if info.frames * info.channels * 2 > WAV_LIMIT else "WAV"
+    try:
+        with sf.SoundFile(str(tmp), "w", samplerate=info.samplerate, channels=info.channels,
+                          subtype="PCM_16", format=fmt) as out:
+            for block in sf.blocks(str(path), blocksize=BLOCK, dtype="float32", always_2d=True):
+                out.write(block)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return before - path.stat().st_size
+
+
+def compact(work: str | Path) -> int:
+    """A waiting job's kept audio as 16-bit (storage.compact_audio); bytes saved."""
+    audio = Path(work) / "audio"
+    return sum(compact_wav(audio / name) for name in COMPACT if (audio / name).exists())
