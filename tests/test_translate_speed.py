@@ -123,7 +123,7 @@ def test_only_lines_the_review_noted_are_rewritten():
     assert [it["id"] for it in listed] == [2]
     assert "context only" in conv and "Let's go." in conv              # its neighbour, read only
     whole = T.rewrite_prompt(batch, "", 4.3, {}, draft, {})[1]["content"]
-    assert "Keep lines that are already good." in whole and "context only" not in whole
+    assert "native English screenplay" in whole and "context only" not in whole  # every line made natural
 
 
 # 4: the glossary a batch uses, and honorifics only for Japanese --------------------------------
@@ -247,3 +247,31 @@ def test_lines_a_scene_answer_leaves_out_are_asked_for_one_by_one(cfg, media_roo
     speech = [l for l in lines if l.kind == L.SPEECH]
     assert speech and not [l.id for l in speech if l.fallback == "no translation"]
     assert "translation one by one" in (cfg.work / f"job-{job['id']}" / "job.log").read_text()
+
+
+def test_the_whole_film_is_read_before_any_line_is_translated(cfg, media_root):
+    # The Old Woman with the Knife read as translated Korean: each scrap of speech was translated
+    # knowing only its scene. The brief gives every scene the story and its people.
+    import json
+    from aidub import jobs as J
+    from aidub.service import Service
+    from tests.test_pipeline import run_service_job
+    from tests import synth
+    job = run_service_job(Service(cfg), synth.episode(media_root / "Brief (2020).mkv"))
+    assert job["status"] == J.DONE, job["message"]
+    work = cfg.work / f"job-{job['id']}"
+    state = json.loads((work / "state.json").read_text())["data"]
+    assert state["film_brief"]["synopsis"].startswith("A cook")
+    assert (work / "job.log").read_text().count("read the whole film first:") == 1  # once, not again after
+
+
+def test_a_scene_is_told_the_story_its_people_and_its_neighbours():
+    from aidub import lines as L, translate as T
+    brief = {"synopsis": "An aging assassin trains her successor.",
+             "characters": {"Character 1": "Hornclaw, a veteran killer, curt", "Character 2": "a vet, gentle"},
+             "scenes": {"4": "a clinic visit", "5": "a haggle over organs, played as a joke", "6": "a fight"}}
+    batch = [L.Line(id=1, start=0, end=1, character="c2", scene=5, source_text="한 짝에 얼마인데요")]
+    block = T.brief_block(brief, batch, {"c1": "Character 1", "c2": "Character 2"})
+    assert "aging assassin" in block and block.index("Character 2") < block.index("Character 1")
+    assert "scene 5 (this one): a haggle" in block and "scene 4" in block and "scene 6" in block
+    assert T.brief_block({}, batch, {}) == ""
