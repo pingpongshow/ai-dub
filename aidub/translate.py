@@ -961,7 +961,7 @@ def film_brief(job: Job, llm: "LLM", lines: list[L.Line], names: dict) -> dict:
     if job.get("film_brief") or not job.cfg.get("translate.film_brief", True):
         return job.get("film_brief") or {}
     lang = job["subtitles"].get("source_language", "")
-    rows = [f"[scene {ln.scene}] {names.get(ln.character, ln.character) or '?'}: {ln.source_text}"
+    rows = [f"[scene {ln.scene}] {_label(job, ln, names)}: {ln.source_text}"
             for ln in lines if ln.kind == L.SPEECH and ln.source_text]
     if not rows:
         return {}
@@ -980,8 +980,10 @@ def film_brief(job: Job, llm: "LLM", lines: list[L.Line], names: dict) -> dict:
         user = (f"Source language: {LANG_NAMES.get(lang, lang or 'unknown')}. Notes so far:\n"
                 f"{json.dumps(so_far, ensure_ascii=False)}\n\nPart {i + 1} of {len(parts)} of the transcript (scene, "
                 "speaker label, words):\n" + "\n".join(part) + "\n\n"
-                "Update the notes with this part. synopsis: what has happened so far, at most 200 words. "
-                "characters: for each speaker label, who they are (role, age, gender when clear), their "
+                "Update the notes with this part. synopsis: the whole story so far, from the start of the film to "
+                "the end of this part, at most 300 words: keep what earlier parts told (shortened), don't replace it. "
+                "characters: for each speaker label (the name before any [brackets]; a [man] or [woman] in brackets "
+                "is the speaker's gender, use it and its pronouns), who they are (role, age), their "
                 "relationships, and how they talk (formal, rough, joking, how they address others), one or two "
                 "sentences. terms: names, places, slang and recurring terms, with how an English dub should say "
                 "them. scenes: one line for each scene in this part: what happens and its tone (a threat played as "
@@ -1004,6 +1006,14 @@ def film_brief(job: Job, llm: "LLM", lines: list[L.Line], names: dict) -> dict:
     job.log(f"read the whole film first: {len(parts)} parts, {len(brief['characters'])} characters, "
             f"{len(brief['scenes'])} scenes described")
     return brief
+
+
+def _label(job: Job, ln: L.Line, names: dict) -> str:
+    """A transcript line's speaker for the brief: their name and, when known, [man] or [woman]
+    (the brief called The Old Woman with the Knife's lead, an old woman, "him")."""
+    name = names.get(ln.character, ln.character) or "?"
+    g = (job.profile.characters.get(ln.character) or {}).get("gender", "") if job.profile else ""
+    return f"{name} [{ {'male': 'man', 'female': 'woman'}[g] }]" if g in ("male", "female") else name
 
 
 def brief_block(brief: dict, batch: list[L.Line], names: dict) -> str:
@@ -1493,9 +1503,14 @@ def _free_with(job: Job, lead_by: str) -> bool:
     return timing in ("start", "sync")
 
 
-def _repair_wanted(job: Job) -> bool:
-    """Correct the transcript in context, unless the draft for the review already did."""
-    return bool(job.cfg.get("translate.repair_speech", True)) and not job.get("transcript_repaired")
+def _repair_wanted(job: Job, brief: dict | None = None) -> bool:
+    """Correct the transcript in context, unless it already was. Corrected before there was a
+    film brief, it is corrected again with one: knowing the story, 삼촌 ("uncle") in a haggle
+    over a price reads as 삼천 ("three thousand")."""
+    if not job.cfg.get("translate.repair_speech", True):
+        return False
+    done = job.get("transcript_repaired")
+    return not done or (bool(brief and brief.get("synopsis")) and done != "with brief")
 
 
 def _speech_batches(lines: list[L.Line], windows: list[int]) -> list[list[L.Line]]:
@@ -1544,9 +1559,10 @@ def draft(job: Job, lines: list[L.Line]) -> int:
         return 0
     lead_by = _speech_lead(job)
     rate_or_free = None if _free_with(job, lead_by) else rate
-    repair = _repair_wanted(job) and not job["subtitles"].get("english")
+    no_subs = not job["subtitles"].get("english")
     with LLM(job) as llm:
         brief = film_brief(job, llm, lines, names)
+        repair = no_subs and _repair_wanted(job, brief)
         if repair:
             repair_transcript(job, llm, lines, lang, brief)
         exact, near = recall(job, lines)
@@ -1567,8 +1583,8 @@ def draft(job: Job, lines: list[L.Line]) -> int:
         extra = _one_at_a_time(job, llm, missing, lines,
                                lambda one, prev: translate_prompt(one, prev, ctx_of[one[0].id], rate_or_free, names, lead_by, near),
                                failed) if len(missing) <= 200 else {}
-    if repair:
-        job.set("transcript_repaired", True)  # (the caller saves the lines, corrected, with their drafts)
+    if repair:  # (the caller saves the lines, corrected, with their drafts)
+        job.set("transcript_repaired", "with brief" if brief.get("synopsis") else True)
     n = 0
     for b, reply in zip(batches, replies):
         try:
@@ -1656,8 +1672,9 @@ def run(job: Job) -> None:
         lyrics_check(job, llm, lines, every)
         cues = outside_songs(cues, lines)
         brief = film_brief(job, llm, lines, names)
-        if not cues and _repair_wanted(job):
+        if not cues and _repair_wanted(job, brief):
             repair_transcript(job, llm, lines, lang, brief)
+            job.set("transcript_repaired", "with brief" if brief.get("synopsis") else True)
         elif not cues and job.get("transcript_repaired"):
             job.log("the transcript was corrected in context for the review's draft: not again")
         exact, near = recall(job, lines)

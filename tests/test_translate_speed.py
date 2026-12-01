@@ -60,7 +60,7 @@ def test_the_review_draft_is_translated_from_the_mended_transcript_and_reused(cf
     assert svc.store.get(jid)["status"] == J.REVIEW
     work = cfg.work / f"job-{jid}"
     state = json.loads((work / "state.json").read_text())
-    assert state["data"]["transcript_repaired"] is True
+    assert state["data"]["transcript_repaired"] == "with brief"   # (corrected knowing the story)
     lines = [ln for ln in L.load(work / "lines.json") if ln.kind == L.SPEECH]
     assert lines and all(ln.source_text.endswith("よ") and ln.en_draft for ln in lines)
     assert any(T.REPAIR_SYSTEM in s for s, _ in sent)
@@ -275,3 +275,24 @@ def test_a_scene_is_told_the_story_its_people_and_its_neighbours():
     assert "aging assassin" in block and block.index("Character 2") < block.index("Character 1")
     assert "scene 5 (this one): a haggle" in block and "scene 4" in block and "scene 6" in block
     assert T.brief_block({}, batch, {}) == ""
+
+
+def test_the_brief_knows_each_speakers_gender_and_the_repair_reads_it(cfg, tmp_path):
+    # The brief called The Old Woman with the Knife's lead, an old woman, "him"; and a transcript
+    # corrected before the brief existed kept "uncle" for "three thousand".
+    from aidub import lines as L, translate as T
+    from aidub.job import Job
+    from aidub.profiles import Profiles
+    prof = Profiles(cfg.appdata).get_or_create("Knife")
+    prof.characters["c1"] = {"name": "Character 1", "gender": "female"}
+    prof.characters["c2"] = {"name": "Character 2", "gender": ""}
+    job = Job(cfg, 1, tmp_path / "ep.mkv", prof, {})
+    names = {"c1": "Character 1", "c2": "Character 2"}
+    assert T._label(job, L.Line(id=1, start=0, end=1, character="c1"), names) == "Character 1 [woman]"
+    assert T._label(job, L.Line(id=2, start=0, end=1, character="c2"), names) == "Character 2"
+    brief = {"synopsis": "An aging assassin trains her successor."}
+    assert T._repair_wanted(job, brief)                       # never corrected
+    job.set("transcript_repaired", True)
+    assert T._repair_wanted(job, brief) and not T._repair_wanted(job, {})   # corrected without a brief
+    job.set("transcript_repaired", "with brief")
+    assert not T._repair_wanted(job, brief)
