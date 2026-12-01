@@ -131,7 +131,10 @@ def gender_age(args):
         p = np.mean(probs, axis=0)  # female, male, child
         years = float(np.median(ages))
         gender = "female" if p[0] >= p[1] else "male"
-        out[spk["speaker"]] = {"gender": gender, "age": _age_range(years, float(p[2])), "age_years": round(years)}
+        out[spk["speaker"]] = {"gender": gender, "age": _age_range(years, float(p[2])), "age_years": round(years),
+                               # how sure: the caller weighs these over many lines (aidub.voicebank.vote_genders)
+                               "gender_p": {"female": round(float(p[0]), 3), "male": round(float(p[1]), 3),
+                                            "child": round(float(p[2]), 3)}}
     return {"speakers": out, "model": AGE_GENDER}
 
 

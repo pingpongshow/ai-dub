@@ -16,6 +16,33 @@ from . import media, speakers
 from .job import Job
 
 MIN_EMBED_S = 0.8
+SHORT_EMBED_S = 0.4   # a window speaker with no turn of MIN_EMBED_S is placed by a voiceprint of these ...
+SHORT_LINK = 0.45     # ... when it is at least this alike to a speaker of another window
+
+
+def short_speaker(loc: str, vec: list, locals_: list[str], vecs: list, labels: list[int],
+                  global_of: dict[str, str], threshold: float) -> str:
+    """The speaker for a window speaker with no turn long enough to link by voice. Never
+    one talking in the same window: the diarizer told those two apart, and the nearest
+    voice in time is usually the other person in the conversation (a man's short
+    replies were filed under the woman he talked to). It goes to the most alike speaker
+    of the other windows by its short voiceprint, or stays a speaker of its own; the
+    voice-bank step may still place it by pitch (aidub.identity)."""
+    win = loc.split(":")[0]
+    here = {g for o, g in global_of.items() if o.split(":")[0] == win}
+    if vec:
+        best, best_sim = "", threshold
+        for other, v, lab in zip(locals_, vecs, labels):
+            name = f"S{lab + 1}"
+            if name in here:
+                continue
+            sim = speakers.cosine(vec, v)
+            if sim >= best_sim:
+                best, best_sim = name, sim
+        if best:
+            return best
+    used = {int(n[1:]) for n in global_of.values() if n[1:].isdigit()} | {lab + 1 for lab in labels}
+    return f"S{max(used, default=0) + 1}"
 
 
 def _overlaps(segs: list[dict]) -> None:
@@ -84,14 +111,21 @@ def run(job: Job) -> None:
         labels = speakers.link(vecs, float(job.cfg.get("speakers.link_threshold", 0.62)), cannot)
         global_of = {loc: f"S{lab + 1}" for loc, lab in zip(locals_, labels)}
 
-        # Window-local speakers too short to embed join the nearest-in-time window speaker.
+        # Window-local speakers too short to embed: by a voiceprint of their shorter turns.
+        short = [loc for loc in by_local if loc not in global_of]
+        clips = {loc: [s for s in by_local[loc] if s["end"] - s["start"] >= SHORT_EMBED_S and not s["overlap"]]
+                 for loc in short}
+        todo = [s for loc in short for s in clips[loc]]
+        embs = w.call("embed", {"input": str(full16), "segments": [[s["start"], s["end"]] for s in todo]})["embeddings"] \
+            if todo else []
+        short_emb = {id(s): e for s, e in zip(todo, embs) if e}
+        for loc in short:
+            good = [s for s in clips[loc] if id(s) in short_emb]
+            vec = speakers.mean_embedding([short_emb[id(s)] for s in good], [s["end"] - s["start"] for s in good])
+            global_of[loc] = short_speaker(loc, vec, locals_, vecs, labels, global_of,
+                                           float(job.cfg.get("diarize.short_link_threshold", SHORT_LINK)))
         for s in raw:
-            s["speaker"] = global_of.get(s["local"], "")
-        for s in raw:
-            if not s["speaker"]:
-                near = min((t for t in raw if t["speaker"]), default=None,
-                           key=lambda t: abs(t["start"] - s["start"]))
-                s["speaker"] = near["speaker"] if near else "S0"
+            s["speaker"] = global_of[s["local"]]
 
         # 4. Per global speaker: embedding, clean seconds, gender and age range.
         spk: dict[str, dict] = {}

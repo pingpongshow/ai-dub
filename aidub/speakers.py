@@ -28,45 +28,69 @@ def link(vectors: list, threshold: float, cannot_link: set[tuple[int, int]] | No
     """Average-linkage clustering by cosine similarity. Items in `cannot_link`
     (for example two speakers diarized apart within one window) never merge; items in
     `must_link` (the same face talking in both) start as one cluster, unless that would
-    join a cannot-link pair. Returns a cluster number per item."""
+    join a cannot-link pair. Returns a cluster number per item.
+
+    Each cluster pair's summed likeness is kept and only the merged cluster's row and
+    column change per merge: recomputing every pair's mean after each merge took about
+    24 s for 300 window speakers (it runs in diarize and again in identity.relink). The
+    pair chosen, ties included, is the one the plain all-pairs search picks: the means
+    nearest the best are taken again exactly as it takes them."""
     n = len(vectors)
     if n == 0:
         return []
     x = normalize(vectors)
     sim = x @ x.T
     clusters: dict[int, list[int]] = {i: [i] for i in range(n)}
-    forbid = cannot_link or set()
+    block = np.zeros((n, n), dtype=bool)
+    for i, j in cannot_link or ():
+        if 0 <= i < n and 0 <= j < n:
+            block[i, j] = block[j, i] = True
+    total = sim.astype(np.float64)        # summed likeness between clusters (by key)
+    size = np.ones(n, dtype=np.float64)
+    alive = np.ones(n, dtype=bool)
 
-    def blocked(a: list[int], b: list[int]) -> bool:
-        return any((i, j) in forbid or (j, i) in forbid for i in a for j in b)
-
-    home = list(range(n))
-    for i, j in must_link or []:
-        a, b = home[i], home[j]
-        if a == b or blocked(clusters[a], clusters[b]):
-            continue
-        for k in clusters[b]:
-            home[k] = a
+    def merge(a: int, b: int) -> None:
         clusters[a].extend(clusters.pop(b))
+        total[a, :] += total[b, :]
+        total[:, a] += total[:, b]
+        block[a, :] |= block[b, :]
+        block[:, a] |= block[:, b]
+        size[a] += size[b]
+        alive[b] = False
+
+    for i, j in must_link or []:
+        a, b = _home(clusters, i), _home(clusters, j)
+        if a == b or block[a, b]:
+            continue
+        merge(a, b)
 
     while len(clusters) > 1:
+        keys = np.flatnonzero(alive)      # dict order: keys only ever leave, in ascending order
+        mean = total[np.ix_(keys, keys)] / np.outer(size[keys], size[keys])
+        ok = np.triu(~block[np.ix_(keys, keys)], 1)
+        if not ok.any():
+            break
+        top = float(mean[ok].max())
+        # The all-pairs search: first pair in order with the strictly greatest mean, as it
+        # computes it (float32), among the pairs within rounding of the best.
         best, pair = -2.0, None
-        keys = list(clusters)
-        for ai in range(len(keys)):
-            for bi in range(ai + 1, len(keys)):
-                a, b = clusters[keys[ai]], clusters[keys[bi]]
-                s = float(sim[np.ix_(a, b)].mean())
-                if s > best and not blocked(a, b):
-                    best, pair = s, (keys[ai], keys[bi])
+        for ai, bi in zip(*np.nonzero(ok & (mean >= top - 1e-4))):
+            a, b = clusters[int(keys[ai])], clusters[int(keys[bi])]
+            s = float(sim[np.ix_(a, b)].mean())
+            if s > best:
+                best, pair = s, (int(keys[ai]), int(keys[bi]))
         if pair is None or best < threshold:
             break
-        a, b = pair
-        clusters[a].extend(clusters.pop(b))
+        merge(*pair)
     labels = [0] * n
     for c, (_, members) in enumerate(sorted(clusters.items(), key=lambda kv: -len(kv[1]))):
         for i in members:
             labels[i] = c
     return labels
+
+
+def _home(clusters: dict[int, list[int]], i: int) -> int:
+    return next(k for k, m in clusters.items() if i in m)
 
 
 def absorb_small(vectors: list, labels: list[int], seconds: list[float], genders: list[str],

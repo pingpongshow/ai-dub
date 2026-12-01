@@ -29,12 +29,31 @@ import numpy as np
 
 from . import faces, speakers
 from . import lines as L
+from .house import FEMALE_ABOVE_ST, MALE_BELOW_ST
 from .job import Job
+from .pitch import Pitch
 
 FACE_SAME = 0.55       # two clearly talking faces this alike are one person ...
 FACE_HITS = 2          # ... seen in at least this many pairs of their lines ...
 FACE_SHARE = 0.3       # ... and in this share of the pairs
 FACE_VOICE_MIN = 0.10  # unless their voices are this unlike
+PITCH_JOIN_ST = 1.5    # a window speaker too short to embed joins the speaker of another window this near in pitch ...
+PITCH_APART_ST = 1.0   # ... when the next nearest is this much further
+
+
+def pitch_of(p: Pitch | None, ss: list[dict]) -> float | None:
+    """Median pitch (semitones over 55 Hz) over a speaker's turns."""
+    if p is None:
+        return None
+    v = np.concatenate([p.voiced_st(s["start"], s["end"]) for s in ss] or [np.zeros(0)])
+    return float(np.median(v)) if v.size >= 8 else None
+
+
+def gender_of_pitch(m: float | None) -> str:
+    """Clearly a man's (under 165 Hz) or a woman's (over 200 Hz) voice; "" between."""
+    if m is None:
+        return ""
+    return "male" if m < MALE_BELOW_ST else "female" if m > FEMALE_ABOVE_ST else ""
 
 
 def local_of(seg: dict) -> str:
@@ -94,6 +113,7 @@ def relink(job: Job, lines: list[L.Line]) -> dict[str, str]:
     by_local: dict[str, list[dict]] = defaultdict(list)
     for s in segs:
         by_local[s["local"]].append(s)
+    p = Pitch.load(job)
     keys, vecs, secs, genders, windows = [], [], [], [], []
     for loc, ss in by_local.items():
         good = [s for s in ss if s.get("emb")]
@@ -102,7 +122,11 @@ def relink(job: Job, lines: list[L.Line]) -> dict[str, str]:
         keys.append(loc)
         vecs.append(speakers.mean_embedding([s["emb"] for s in good], [s["end"] - s["start"] for s in good]))
         secs.append(sum(s["end"] - s["start"] for s in ss if not s.get("overlap")))
-        genders.append((old_spk.get(ss[0]["speaker"]) or {}).get("gender", ""))
+        # The window speaker's own pitch, where it is clear: the gender of the speaker it was
+        # merged into in the diarize step may be someone else's.
+        mine = [s for s in ss if not s.get("overlap")] or ss
+        genders.append(gender_of_pitch(pitch_of(p, mine)) if p is not None
+                       else (old_spk.get(ss[0]["speaker"]) or {}).get("gender", ""))
         windows.append(ss[0].get("window", loc.split(":")[0]))
     if not keys:
         return {}
@@ -140,6 +164,26 @@ def relink(job: Job, lines: list[L.Line]) -> dict[str, str]:
         if s["local"] in new_of_local:
             went[s["speaker"]][new_of_local[s["local"]]] += s["end"] - s["start"]
     old_to_new = {o: c.most_common(1)[0][0] for o, c in went.items()}
+    # A window speaker the diarize step left on its own (nothing long enough to link by voice):
+    # the speaker of another window its pitch matches, if clearly one; otherwise its own.
+    spare = sorted({s["local"] for s in segs if s["local"] not in new_of_local and s["speaker"] not in old_to_new})
+    if spare:
+        heard = {n: pitch_of(p, [s for s in segs if new_of_local.get(s["local"]) == n and not s.get("overlap")])
+                 for n in set(new_of_local.values())}
+        taken = {int(n[1:]) for n in new_of_local.values() if n[1:].isdigit()}
+        for loc in spare:
+            ss = by_local[loc]
+            win = ss[0].get("window", loc.split(":")[0])
+            here = {new_of_local[k] for k, w in zip(keys, windows) if w == win}
+            m = pitch_of(p, ss)
+            near = sorted((abs(v - m), n) for n, v in heard.items() if v is not None and n not in here) \
+                if m is not None else []
+            if near and near[0][0] <= PITCH_JOIN_ST and (len(near) == 1 or near[1][0] - near[0][0] >= PITCH_APART_ST):
+                new_of_local[loc] = near[0][1]
+            else:
+                taken.add(max(taken, default=0) + 1)
+                new_of_local[loc] = f"S{max(taken)}"
+        job.qc["speakers_placed_by_pitch"] = sum(1 for loc in spare if new_of_local[loc] in heard)
     line_local = _line_locals(lines, segs)
 
     for s in segs:

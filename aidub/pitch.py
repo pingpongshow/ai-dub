@@ -58,6 +58,12 @@ class Pitch:
             return None
         return float(self._held[j] - self._held[i]) / float(voiced)
 
+    def voiced_st(self, a: float, b: float) -> np.ndarray:
+        """The voiced frames' pitch (semitones over 55 Hz) between a and b."""
+        i, j = self._span(a, b)
+        seg = self.st[i:j]
+        return seg[~np.isnan(seg)]
+
     def median(self, a: float, b: float) -> float | None:
         i, j = self._span(a, b)
         seg = self.st[i:j]

@@ -696,7 +696,26 @@ def _sung_pace(ln: L.Line, lang: str) -> bool:
     return len(ln.source_text.split()) / max(ln.duration, 0.1) < SUNG_RATE["other"]
 
 
-def extend_songs(lines: list[L.Line], lang: str, subtitled: set[int] | None = None) -> int:
+def may_be_sung(ln: L.Line) -> bool:
+    """The line's own voice holds notes like singing (SUNG_SHARE or more), or there is too
+    little of it to say. The songs around a line and the tags of a turn it sits in don't
+    make it sung: of 87 lines kept as songs that people dubbed by hand, 10 were "heard as
+    singing" from a singer's turn brushing them."""
+    return ln.sung_own < 0 or ln.sung_own >= SUNG_SHARE
+
+
+def measure_held(job: Job, lines: list[L.Line]) -> bool:
+    """Each line's own share of voice on held notes (`sung_own`). False with no pitch track."""
+    p = Pitch.load(job)
+    if p is None:
+        return False
+    for ln in lines:
+        own = p.held_share(ln.start, ln.end)
+        ln.sung_own = round(own, 3) if own is not None else -1.0
+    return True
+
+
+def extend_songs(lines: list[L.Line], lang: str, subtitled: set[int] | None = None, pitched: bool = False) -> int:
     """Song lines the subtitles didn't mark: a voice over music as loud as itself, with
     music tagged, right next to a song line (the edges of an opening, a line of the
     chorus between marked ones), or English words in a non-English show over such
@@ -710,17 +729,24 @@ def extend_songs(lines: list[L.Line], lang: str, subtitled: set[int] | None = No
     or more: 0.69-0.80 through S02's enka). A recording of the theme can play under a
     conversation and the diarizer may file the singer under the person talking (S01E04,
     0.56: "Go visit her often." became part of the song); such a line is left to the
-    lyrics check, which reads it."""
+    lyrics check, which reads it.
+
+    Only songs found directly (a song subtitle, held notes, the credits, a show rule) carry
+    a song on, and a line joins only if its own voice may be sung (may_be_sung). With a
+    pitch track (`pitched`), a line joined here carries it further only if its own voice
+    holds notes: a chain of neighbours had walked a song on into the talk after it."""
     total = 0
     subtitled = subtitled or set()
+    found = {id(ln) for ln in lines if ln.kind == L.SONG}
     # Voices over music first; the unvoiced lines after, so they don't carry the song on to speech.
     for unvoiced in (False, True):
         changed = True
         while changed:
             changed = False
-            songs = [ln for ln in lines if ln.kind == L.SONG]
+            songs = [ln for ln in lines if ln.kind == L.SONG
+                     and (not pitched or id(ln) in found or ln.sung_own >= SUNG_SHARE)]
             for ln in lines:
-                if ln.kind == L.SONG:
+                if ln.kind == L.SONG or ln.decided or not may_be_sung(ln):
                     continue
                 near = any(max(o.start - ln.end, ln.start - o.end) <= SONG_REACH_S for o in songs)
                 if unvoiced:
@@ -824,7 +850,8 @@ def sure_sung(ln: L.Line, p: Pitch, lang: str) -> bool:
 def sung_candidate(ln: L.Line) -> bool:
     """Held notes over music: a song, unless the words say it is spoken (the lyrics check).
     A line decided on the review screen is never a candidate."""
-    return ln.kind == L.SPEECH and not ln.decided and ln.sung >= SUNG_SHARE and ln.music_db >= SUNG_MUSIC_DB
+    return (ln.kind == L.SPEECH and not ln.decided and ln.sung >= SUNG_SHARE and ln.music_db >= SUNG_MUSIC_DB
+            and may_be_sung(ln))
 
 
 def _subtitled(ln: L.Line, cues: list) -> bool:
@@ -848,6 +875,8 @@ def mark_singing(job: Job, lines: list[L.Line]) -> None:
             continue
         share = p.held_share(ln.start, ln.end, SUNG_REACH_S)
         ln.sung = round(share, 3) if share is not None else 0.0
+        own = p.held_share(ln.start, ln.end)
+        ln.sung_own = round(own, 3) if own is not None else -1.0
         if not sung_candidate(ln):
             continue
         if cues and not _subtitled(ln, cues):
@@ -901,6 +930,31 @@ def recurring_titles(job: Job, lines: list[L.Line]) -> None:
     job.log("opening/ending shared with other episodes: " + ", ".join(f"{a:.0f}-{b:.0f} s" for a, b in spans))
 
 
+TAG_COVER = 0.5   # a SenseVoice turn tags a line only over this share of it
+
+
+def chunk_language(chunks: list[dict], a: float, b: float) -> str:
+    """The language recognition heard in the chunk over most of [a, b] ("" if none)."""
+    share: dict[str, float] = {}
+    for c in chunks:
+        o = min(c["end"], b) - max(c["start"], a)
+        if o > 0:
+            share[c["language"]] = share.get(c["language"], 0.0) + o
+    return max(share, key=share.get) if share else ""
+
+
+def said_in_english(ln: L.Line, chunks: list[dict], told: bool, sensevoice_en: bool) -> bool:
+    """A line already in English: Latin text only, from a chunk recognition heard as English.
+    Recognition told the film's language can't say so, and writes English it hears in
+    Latin letters: then two English words are enough. SenseVoice's guess counts only for
+    jobs where it still guessed (it is now given the film's language, aidub.events)."""
+    text = ln.source_text
+    if not LATIN.search(text) or NON_LATIN.search(text):
+        return False
+    return (chunk_language(chunks, ln.start, ln.end) == "en"
+            or (told and len(re.findall(r"[A-Za-z']+", text)) >= 2) or sensevoice_en)
+
+
 def classify(job: Job, lines: list[L.Line]) -> None:
     turns = job["diarization"]["segments"]
     ev = job.get("events") or []
@@ -920,6 +974,10 @@ def classify(job: Job, lines: list[L.Line]) -> None:
     talk = [q for q in load_chosen(job, "english") if q.kind == DIALOGUE and q.text.strip()]
     levels = [ln.loudness_db for ln in lines if ln.kind == L.SPEECH]
     usual = float(np.median(levels)) if levels else 0.0
+    chunks = [c for c in (job.get("asr") or {}).get("segments", []) if c.get("language")]
+    told = bool((job.get("ingest") or {}).get("language"))  # recognition was told the language
+    # SenseVoice's language is only its own guess when it wasn't given the film's (aidub.events).
+    sv_guessed = not job.get("events_language")
     for ln in lines:
         tags: list[str] = []
         langs: dict[str, float] = {}
@@ -928,7 +986,10 @@ def classify(job: Job, lines: list[L.Line]) -> None:
             o = min(s["end"], ln.end) - max(s["start"], ln.start)
             if o <= 0:
                 continue
-            tags.extend(t for t in e.get("events", []) if t not in tags)
+            # A tag is the turn's: only a turn over most of the line tags the line. A singer's
+            # turn brushing the start of a reply made it "heard as singing".
+            if o >= TAG_COVER * ln.duration:
+                tags.extend(t for t in e.get("events", []) if t not in tags)
             if e.get("language"):
                 langs[e["language"]] = langs.get(e["language"], 0) + o
             if e.get("emotion"):
@@ -936,13 +997,14 @@ def classify(job: Job, lines: list[L.Line]) -> None:
         ln.events = tags
         ln.emotion = max(emotion, key=emotion.get) if emotion else ""
         top_lang = max(langs, key=langs.get) if langs else ""
-        if ln.kind == L.SONG or _in_ranges(ln.start, ln.end, songs) or set(tags) & SINGING_EVENTS:
+        sing_tag = bool(set(tags) & SINGING_EVENTS) and may_be_sung(ln)
+        if ln.kind == L.SONG or _in_ranges(ln.start, ln.end, songs) or sing_tag:
             ln.kept_why = ("opening or end credits" if _in_ranges(ln.start, ln.end, titles)
-                           else "heard as singing" if set(tags) & SINGING_EVENTS else "lyric subtitle")
+                           else "heard as singing" if sing_tag else "lyric subtitle")
             ln.kind = L.SONG
         elif is_animal_sound(ln.source_text, lang) and ln.en_from != "user":
             ln.kind, ln.kept_why = L.WORDLESS, ANIMAL_SOUND
-        elif top_lang == "en" and lang != "en" and ln.duration >= 0.8 and not NON_LATIN.search(ln.source_text):
+        elif lang != "en" and ln.duration >= 0.8 and said_in_english(ln, chunks, told, sv_guessed and top_lang == "en"):
             ln.kind = L.ENGLISH
         elif (ln.kind == L.SPEECH and ln.music_db >= BACKGROUND_DB
               and not (subtitled and (ln.english_ref or _subtitled(ln, talk)) and ln.loudness_db > usual - BACKGROUND_QUIET_DB)):
@@ -953,30 +1015,51 @@ def classify(job: Job, lines: list[L.Line]) -> None:
         elif ln.heard_chars == 0 and ln.kind == L.SPEECH:
             ln.kind = L.WORDLESS   # nothing spoken here (a sigh or breathing under a subtitle): keep the original
         elif is_interjection(ln.source_text, lang) or (set(tags) & WORDLESS_EVENTS and
-                                                       (len(ln.source_text) <= 3 or 0 <= ln.heard_chars <= 2)):
-            ln.kind = L.WORDLESS
+                                                       not says_words(ln.source_text, lang, ln.duration)):
+            ln.kind = L.WORDLESS  # a laugh tagged over real words (그냥 진짜, 3 characters) is still speech
 
 
 TITLE_WHYS = ("opening or end credits", "heard as singing", "lyric subtitle")
+# Every song reason found here, not by a person: show rules and the review's choices stay.
+AUTO_WHYS = TITLE_WHYS + ("next to a song", "the singer's next line during the song", "inside a song, no one heard talking")
+SPOKEN_MIN_S = 0.8    # an unsubtitled line spoken over the titles is dubbed from this long, with real words
 
 
-def spoken_under_titles(job: Job, lines: list[L.Line], talk: list) -> int:
+def spoken_under_titles(job: Job, lines: list[L.Line], talk: list, lang: str = "") -> int:
     """A line with its own dialogue subtitle, hardly held on notes, is someone talking, whatever
     runs around it: a chapter named "Opening" holding a whole scene, or a shout the sound
-    tagger calls singing ("Someone help!"). 53 of these had to be set right by hand."""
-    if not talk:
-        return 0
+    tagger calls singing ("Someone help!"). 53 of these had to be set right by hand.
+
+    Without a subtitle, a line whose own voice is measured and held little on notes, that
+    says real words for SPOKEN_MIN_S or more, is talking too: of 87 lines kept as songs that
+    people dubbed by hand, 49 were dialogue over opening or end credits. A sung line holds
+    0.44 or more of its voice on notes, so songs stay kept."""
     p = Pitch.load(job)
-    n = 0
+    lyrics = [[q.start, q.end] for which in ("source", "english") for q in load_chosen(job, which) if q.kind == SONG]
+    n = quiet = 0
     for ln in lines:
-        if ln.kind != L.SONG or ln.kept_why not in TITLE_WHYS or not _subtitled(ln, talk) or ln.decided == "keep":
+        if ln.kind != L.SONG or ln.decided == "keep":
             continue
-        if p is None or clearly_spoken(ln, p):
+        if not (ln.kept_why in AUTO_WHYS or ln.kept_why.startswith("held notes over music")):
+            continue
+        if talk and _subtitled(ln, talk):
+            if p is None or clearly_spoken(ln, p):
+                ln.kind, ln.kept_why = L.SPEECH, ""
+                n += 1
+            continue
+        if ln.kept_why == "lyric subtitle" or _in_ranges(ln.start, ln.end, lyrics):
+            continue  # a subtitle marking it sung (♪) says more than its pitch
+        own = p.held_share(ln.start, ln.end) if p is not None else None
+        if (own is not None and own < SPOKEN_HELD and ln.duration >= SPOKEN_MIN_S
+                and says_words(ln.source_text, lang or ln.source_lang, ln.duration)):
             ln.kind, ln.kept_why = L.SPEECH, ""
-            n += 1
+            quiet += 1
     if n:
         job.qc["spoken_under_titles"] = n
-    return n
+    if quiet:
+        job.qc["spoken_under_titles_unsubtitled"] = quiet
+        job.log(f"{quiet} lines kept as songs or credits sound spoken (no held notes, real words): dubbed")
+    return n + quiet
 
 
 SCRAP_S = 2.0            # a line this short ...
@@ -999,6 +1082,67 @@ def unsubtitled_scraps(lines: list[L.Line], talk: list, lang: str) -> int:
         if (ln.duration <= SCRAP_S and ln.music_db is not None and ln.music_db >= SCRAP_MUSIC_DB) or REPEATS.fullmatch(said):
             ln.kind, ln.kept_why = L.BACKGROUND, "no subtitle, and hard to make out"
             n += 1
+    return n
+
+
+CHATTER_WHY = "no subtitle, likely chatter"
+CHATTER_COVER = 0.5      # the English subtitles carry at least this share of the speech lines ...
+CHATTER_MIN_S = 1.5      # ... and an unsubtitled line is dialogue only from this long ...
+CHATTER_QUIET_DB = 6.0   # ... within this of the film's usual (subtitled) dialogue level ...
+CHATTER_SHORT_S = 3.0    # ... and, this short, with SenseVoice hearing some of the same words
+AGREE_LOW = 0.2
+
+
+def unsubtitled_chatter(lines: list[L.Line], talk: list, min_s: float = CHATTER_MIN_S,
+                        quiet_db: float = CHATTER_QUIET_DB, agree_low: float = AGREE_LOW) -> int:
+    """With an English subtitle track that carries the film's dialogue, speech it leaves out
+    is mostly chatter, a TV, a crowd or noise: of 104 lines people kept that would have been
+    dubbed, 81 had no English subtitle (44 quiet, 37 under loud music). Such a line keeps the
+    original unless it is plainly dialogue: CHATTER_MIN_S or longer, at most CHATTER_QUIET_DB
+    under the usual dialogue, over music quieter than the voice, and (if short) partly heard
+    the same by SenseVoice (`agree`). A line decided on the review stays as decided; the
+    review lists the kept ones (one click dubs them, and a face talking on screen is the
+    reviewer's cue)."""
+    speech = [ln for ln in lines if ln.kind == L.SPEECH]
+    if not talk or not speech:
+        return 0
+    said = [ln for ln in speech if ln.english_ref or _subtitled(ln, talk)]
+    if len(said) < CHATTER_COVER * len(speech):
+        return 0
+    usual = float(np.median([ln.loudness_db for ln in said]))
+    n = 0
+    for ln in speech:
+        if ln.decided or ln.english_ref or _subtitled(ln, talk):
+            continue
+        heard_else = 0 <= ln.agree < agree_low and ln.duration <= CHATTER_SHORT_S
+        clear = (ln.duration >= min_s and ln.loudness_db >= usual - quiet_db
+                 and ln.music_db < 0 and not heard_else)
+        if not clear:
+            ln.kind, ln.kept_why = L.BACKGROUND, CHATTER_WHY
+            n += 1
+    return n
+
+
+def agreement(job: Job, lines: list[L.Line]) -> int:
+    """For lines with no subtitle: how much of what recognition (Qwen3) heard SenseVoice
+    heard too, in the turns under the line (`agree`, the share of the line's characters
+    found in order in SenseVoice's text). Two recognisers hearing different words in a
+    second of crowd noise is a sign it isn't one person's line. Where SenseVoice wrote
+    nothing it is left unmeasured."""
+    turns = job["diarization"]["segments"]
+    ev = job.get("events") or []
+    n = 0
+    for ln in lines:
+        if ln.english_ref or not ln.text_origin.startswith("asr") or ln.kind != L.SPEECH:
+            continue
+        mine = clean_norm(ln.source_text)
+        theirs = clean_norm("".join(e.get("text", "") for s, e in zip(turns, ev)
+                                    if min(s["end"], ln.end) - max(s["start"], ln.start) > 0))
+        if not mine or not theirs:
+            continue
+        m = difflib.SequenceMatcher(None, mine, theirs, autojunk=False)
+        ln.agree = round(sum(b.size for b in m.get_matching_blocks()) / len(mine), 3)
+        n += 1
     return n
 
 
@@ -1095,15 +1239,25 @@ def run(job: Job) -> None:
         ln.id = i + 1
     measure_music(job, lines)
     measure(job, lines)
+    pitched = measure_held(job, lines)
+    agreement(job, lines)
     classify(job, lines)
     mark_singing(job, lines)
     recurring_titles(job, lines)
     talk = [q for q in load_chosen(job, "english") if q.kind == DIALOGUE and q.text.strip()]
-    extend_songs(lines, job["subtitles"].get("source_language", ""), {ln.id for ln in lines if _subtitled(ln, talk)})
-    spoken_under_titles(job, lines, talk)
+    extend_songs(lines, job["subtitles"].get("source_language", ""), {ln.id for ln in lines if _subtitled(ln, talk)},
+                 pitched=pitched)
+    spoken_under_titles(job, lines, talk, lang)
     scraps = unsubtitled_scraps(lines, talk, job["subtitles"].get("source_language", ""))
     if scraps:
         job.log(f"{scraps} short unsubtitled scraps under music kept in the original")
+    if job.cfg.get("align.chatter", True):
+        chatter = unsubtitled_chatter(lines, talk, float(job.cfg.get("align.chatter_min_s", CHATTER_MIN_S)),
+                                      float(job.cfg.get("align.chatter_quiet_db", CHATTER_QUIET_DB)),
+                                      float(job.cfg.get("align.agree_low", AGREE_LOW)))
+        if chatter:
+            job.qc["unsubtitled_chatter"] = chatter
+            job.log(f"{chatter} unsubtitled lines that sound like chatter kept in the original (the review lists them)")
     # Translation context: which window each line belongs to.
     job.set("line_windows", [next((wi for wi, (a, b) in enumerate(windows) if a <= ln.start < b), len(windows) - 1)
                              for ln in lines])

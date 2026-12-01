@@ -137,6 +137,23 @@ speakers:
   own_line_min_s: 0.5       # shortest line that can be voiced from its own clip
   prefer_own_clip: true     # voice each line from its own clip (36 of 48 acceptable by ear); false: the character's usual voice (16 of 48)
 
+align:
+  chatter: true             # with English subtitles carrying the dialogue, an unsubtitled line keeps the original unless plainly dialogue:
+  chatter_min_s: 1.5        # ... at least this long ...
+  chatter_quiet_db: 6.0     # ... at most this far under the film's usual dialogue, over music quieter than the voice ...
+  agree_low: 0.2            # ... and, if 3 s or shorter, SenseVoice heard more than this share of the same characters
+
+diarize:
+  short_link_threshold: 0.45  # a window speaker with only short turns joins the most alike speaker of another window at least this alike (else its own)
+
+voicebank:
+  character_min_s: 2.0      # a speaker with no dubbed line and no more speech than this gets no character
+  gender_margin: 0.25       # a character's gender vote (-1 woman .. +1 man, lines and pitch) must clear this; otherwise unknown
+  gender_pitch_weight: 0.5  # share of that vote given to the character's median pitch
+
+events:
+  film_language: true       # tell SenseVoice the film's language (ja, ko, zh, yue, en) instead of guessing it per turn
+
 speak:
   takes: 1                  # takes of every line; the check voices again only the lines whose take fails
   retakes: 3                # new takes (new seeds) of each line with no take that passed the check ...
