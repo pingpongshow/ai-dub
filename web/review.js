@@ -7,7 +7,14 @@ const RV_KINDS = { song: "Song", opening: "Opening", ending: "Ending", credits: 
 const RV_LANES = [["", 18], ["Voices", 46], ["Keep original", 26], ["Subtitles", 22], ["Speakers", 22], ["Your marks", 24]];
 // A finished dub adds what came out of each line: dubbed, one word unclear, left in Japanese, kept.
 function rvLanes() { return RV && RV.data && RV.data.redub ? [...RV_LANES, ["Dub result", 22]] : RV_LANES; }
-const RV_OUTCOME = { dubbed: "Dubbed", unclear: "Dubbed, one word may be unclear", japanese: "Left in Japanese", kept: "Kept the original" };
+const RV_OUTCOME = { dubbed: "Dubbed", unclear: "Dubbed, one word may be unclear", japanese: "Left in the original", kept: "Kept the original",
+  removed: "Taken out of the dub: the original plays" };
+const RV_REMOVED = "removed by you";  // aidub.review.REMOVED
+// "Left in Korean" for a Korean film (it once said Japanese for every film).
+function rvOutcomeLabel(o) { return o === "japanese" ? `Left in ${rvLangName()}` : RV_OUTCOME[o] || ""; }
+// A line the dub left in the original that has words to it (kept as background talk, a crowd,
+// a sound, or one you took out): English typed for it dubs it.
+function rvKeptWords(l) { return !!(RV.data.redub && l.kind !== "speech" && l.kind !== "english" && (l.source || "").trim()); }
 const RV_GAP = 6;
 const RV_KEPT_WHY = { wordless: "No words to dub", background: "Voice is under the music and effects", crowd: "Several people at once", english: "Already in English", song: "Song" };
 const RV_SONG_KINDS = new Set(["song", "opening", "ending"]);
@@ -62,7 +69,7 @@ function regionAt(t, user) {
 function flaggedLine(id) { return RV.data.flags.some((f) => f.lines.includes(id) && f.kind === "lyrics"); }
 function cueState(q) {
   // A finished dub shows what came out: a line meant to be dubbed that stayed in Japanese.
-  if (RV.data.redub && linesIn(q.start, q.end).some((l) => l.kind === "speech" && l.fallback)) return ["look", "Left in Japanese"];
+  if (RV.data.redub && linesIn(q.start, q.end).some((l) => l.kind === "speech" && l.fallback)) return ["look", `Left in ${rvLangName()}`];
   const d = RV.dec.cues[q.key];
   if (d) return d === "keep" ? ["mine", "Keep (you)"] : ["mine", "Dub (you)"];
   if (q.kind === "sign") return ["sign", "Sign"];
@@ -658,7 +665,8 @@ function rvCheckRows() {
       <button class="tick" data-tick="${i}" title="Tick it off once you've listened" aria-label="Listened">✓</button>
       <div><span class="rv-time muted">${fmtT(m.t, false)}</span>${shut ? ` <span class="lk" title="In a reviewed part: locked">🔒</span>` : ""} <b>${esc(m.title)}</b>${m.detail ? `<span class="d">${esc(m.detail)}</span>` : ""}
         <div class="row" style="margin-top:6px;gap:6px"><button class="sm" data-ab="${i}" title="Play these few seconds as the original, then as the dub (A)">A/B</button>
-          ${ln && !shut ? (RV.redo[ln.id] ? `<span class="chip dub">↻ On the Redo list</span>` : `<span class="small muted">Click to fix this line in Details</span>`) : ""}</div></div></div>`;
+          ${ln && !shut ? (RV.redo[ln.id] ? (RV.redo[ln.id].remove ? `<span class="chip plain">✕ Taken out on Redo</span>` : `<span class="chip dub">↻ On the Redo list</span>`)
+            : `<span class="small muted">Click to fix this line in Details</span>`) : ""}</div></div></div>`;
   }).join("");
   return `<div class="seg rv-vgroups">${groups}</div>` + (rows || `<div class="rv-empty">${ms.length ? "Nothing here." : "Nothing stood out. Play a few scenes to be sure."}</div>`);
 }
@@ -725,7 +733,7 @@ function rvCheckSummary() {
   return `<h4>When you're happy with it</h4>
     <div class="grid">
       <span class="lab">Original</span><span>${v.original.exists ? `${rvGB(v.original.size)}, set aside next to the dub` : "already gone"}</span>
-      <span class="lab">Dubbed lines</span><span>${q.dubbed_lines ?? "?"}${q.fallback_rate != null ? ` · ${(q.fallback_rate * 100).toFixed(1)} % left in Japanese` : ""}</span>
+      <span class="lab">Dubbed lines</span><span>${q.dubbed_lines ?? "?"}${q.fallback_rate != null ? ` · ${(q.fallback_rate * 100).toFixed(1)} % left in ${esc(rvLangName())}` : ""}</span>
       ${q.readback && q.readback.lines ? `<span class="lab">Listened back</span><span>${q.readback.lines - q.readback.hard_to_hear} of ${q.readback.lines} lines heard clearly in the finished track${q.dub_channels === 6 ? " · 5.1" : ""}</span>` : ""}
       ${q.free_timing ? `<span class="lab">Timing</span><span>latest start ${q.free_timing.max_wait_s} s after its original</span>` : ""}
       <span class="lab">Working files</span><span>${rvGB(v.work_size || 0)}, kept so you can change and redo</span>
@@ -797,17 +805,19 @@ function rvSubRows() {
     const said = RV.data.redub ? linesIn(c.start, c.end).filter((l) => l.kind === "speech") : [];
     const saidCls = said.some((l) => l.outcome === "japanese") ? "japanese" : said.some((l) => l.outcome === "unclear") ? "unclear" : "";
     const saidText = said.map((l) => l.en).filter(Boolean).join(" ");
-    const dubSays = said.length ? `<span class="said ${saidCls}">${saidCls === "japanese" ? "Left in Japanese" : `🔊 ${esc(saidText)}`}</span>` : "";
+    const dubSays = said.length ? `<span class="said ${saidCls}">${saidCls === "japanese" ? `Left in ${esc(rvLangName())}` : `🔊 ${esc(saidText)}`}</span>` : "";
     const shut = rvSpanLocked(c.start, c.end), ed = d.editable && !shut;
     // No English subtitles: a first translation under each line (the one voiced comes after the review).
     const draft = !c.cue && !RV.data.redub && ln && ln.draft && ln.kind === "speech"
       ? `<span class="draft ${ln.doubt ? "doubt" : ""}" title="A first translation; the dub's is made after the review, with your changes">${esc(ln.draft)}${ln.doubt ? ` <b>⚠ ${esc(ln.doubt)}</b>` : ""}</span>`
       : !c.cue && !RV.data.redub && ln && ln.doubt && ln.kind === "speech" ? `<span class="draft doubt"><b>⚠ ${esc(ln.doubt)}</b></span>` : "";
-    const change = ed && d.redo_lines ? said.filter((l) => !rvLineLocked(l)).map((l) => rvEnglishHere(l)).join("") : "";
+    // Lines to fix right here: dubbed ones, and those left in the original with words (songs only in Details).
+    const fixable = RV.data.redub ? linesIn(c.start, c.end).filter((l) => l.kind === "speech" || (rvKeptWords(l) && l.kind !== "song")) : [];
+    const change = ed && d.redo_lines ? fixable.filter((l) => !rvLineLocked(l)).map((l) => rvEnglishHere(l)).join("") : "";
     const why = ln ? `<span class="why"><button class="who" data-line="${ln.id}" title="${RV.data.editable ? "Change whose voice says this line" : "Speakers can't be changed right now"}"><span class="vdot" style="background:${rvColor(who)}"></span>${esc(whoLabel(who))}${RV.data.editable ? ` <span class="faint">▾</span>` : ""}</button>
-      ${ln.kept_why && ln.kind === "song" ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
+      ${ln.kept_why && (ln.kind === "song" || ln.kept_why === RV_REMOVED) ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
       ${ln.voice_note === "moved by pitch" ? `<span>· moved by pitch</span>` : ""}
-      ${ln.fallback && ln.kind === "speech" ? `<span style="color:var(--bad)" title="${esc(ln.fallback)}">· left in Japanese in the dub</span>` : ""}</span>` : "";
+      ${ln.fallback && ln.kind === "speech" ? `<span style="color:var(--bad)" title="${esc(ln.fallback)}">· left in ${esc(rvLangName())} in the dub</span>` : ""}</span>` : "";
     return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : ""} ${ln && RV.multi && RV.multi.has(ln.id) ? "multi" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
       <span class="t">${fmtT(c.start, false)}${shut ? `<span class="lk" title="Reviewed: locked">🔒</span>` : ""}</span><div class="x">${text}${draft}${dubSays}${change}${why}</div>
       ${c.cue && ed ? `<button class="chip ${cls}" data-cycle="${esc(c.key)}" title="Click: keep original / dub / Ai Dub decides">${esc(label)}</button>`
@@ -820,18 +830,41 @@ function rvLangName() {
   const code = ((RV.data && RV.data.subtitles) || {}).source_language || "ja";
   try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code; } catch (e) { return code; }
 }
+// Typing English is enough: the line goes on the Redo list with it (and off again if the
+// English goes back to what it was). Before, the words had to be confirmed too.
+function rvTypedEnglish(id, text) {
+  const l = RV.data.lines.find((x) => x.id === Number(id)) || {}, en = (text || "").trim(), cur = RV.redo[id];
+  if (en && en !== (l.en || "")) RV.redo[id] = { ...(cur && !cur.remove ? cur : {}), en, typed: true };
+  else if (cur && cur.typed && !cur.other_voice) delete RV.redo[id];
+  else if (cur && !cur.remove) cur.en = "";
+  rvRedoButton(); rvDraw();
+}
 function rvEnglishHere(l) {
-  const pending = RV.redo[l.id];
+  const pending = RV.redo[l.id], kept = l.kind !== "speech";
+  if (pending && pending.remove) {
+    return `<span class="row" style="gap:6px;align-items:center"><span class="chip plain">✕ Taken out when you press Redo: the original plays here</span>
+      <button class="sm ghost" data-lundo="${l.id}">Undo</button></span>`;
+  }
   if (RV.editing === l.id) {
-    return `<span class="said-edit"><textarea rows="2" data-ledit-text="${l.id}">${esc((pending && pending.en) || l.en || "")}</textarea>
-      <span class="row" style="gap:6px"><button class="sm primary" data-ledit-ok="${l.id}">Redo with this English</button>
-        <button class="sm ghost" data-ledit-cancel="${l.id}">Cancel</button></span></span>`;
+    return `<span class="said-edit"><textarea rows="2" data-ledit-text="${l.id}" placeholder="${l.outcome === "removed" && l.en ? `Leave it empty to say “${esc(l.en)}” again` : kept ? `English to dub it with (it's in ${esc(rvLangName())} now)` : "What the dub should say here"}">${esc((pending && pending.en) || (kept ? "" : l.en) || "")}</textarea>
+      <span class="row" style="gap:6px"><button class="sm primary" data-ledit-ok="${l.id}">Done</button>
+        <button class="sm ghost" data-ledit-cancel="${l.id}">Cancel</button>
+        <span class="small muted">On the Redo list as soon as you type.</span></span></span>`;
   }
   if (pending) {
     return `<span class="row" style="gap:6px;align-items:center"><span class="chip dub">↻ Will be redone${pending.en ? `: “${esc(pending.en)}”` : ""}</span>
       <button class="sm ghost" data-ledit="${l.id}">✎ Change English</button><button class="sm ghost" data-lundo="${l.id}">Don't redo</button></span>`;
   }
-  return `<span class="row"><button class="sm ghost" data-ledit="${l.id}" title="Change what the dub says here, then voice just this line again">✎ Change English</button></span>`;
+  if (l.outcome === "removed") {
+    return `<span class="row" style="gap:6px"><span class="chip plain">Taken out of the dub</span>
+      <button class="sm ghost" data-ledit="${l.id}" title="Put it back in the dub: it's voiced with the English it had, or what you type">✎ Dub it again</button></span>`;
+  }
+  if (kept) {
+    return `<span class="row" style="gap:6px"><span class="chip look">Kept in ${esc(rvLangName())}</span>
+      <button class="sm ghost" data-ledit="${l.id}" title="Type English for this line and it's dubbed when you press Redo">✎ Type English to dub it</button></span>`;
+  }
+  return `<span class="row" style="gap:6px"><button class="sm ghost" data-ledit="${l.id}" title="Change what the dub says here, then voice just this line again">✎ Change English</button>
+    <button class="sm ghost" data-lremove="${l.id}" title="Take this line out of the dub: the original plays here and nothing is voiced">Don't dub this line</button></span>`;
 }
 function rvVoiceRows() {
   const sp = RV.data.speakers;
@@ -893,25 +926,37 @@ function rvListWire() {
     rvList(); rvInspector();
   }));
   box.querySelectorAll("[data-ledit]").forEach((b) => (b.onclick = () => {
-    RV.editing = Number(b.dataset.ledit); rvList();
+    RV.editing = Number(b.dataset.ledit);
+    RV.editWas = RV.redo[RV.editing] ? { ...RV.redo[RV.editing] } : null;
+    const l = RV.data.lines.find((x) => x.id === RV.editing);
+    if (l && l.outcome === "removed" && !RV.redo[l.id]) RV.redo[l.id] = { en: "" };  // back in, with the English it had
+    rvRedoButton(); rvList();
     const t = box.querySelector(`[data-ledit-text="${RV.editing}"]`);
     if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
   }));
-  box.querySelectorAll("[data-ledit-cancel]").forEach((b) => (b.onclick = () => { RV.editing = null; rvList(); }));
+  const cancelEdit = () => {
+    const id = RV.editing;
+    if (id != null) { if (RV.editWas) RV.redo[id] = RV.editWas; else delete RV.redo[id]; }
+    RV.editing = null; rvRedoButton(); rvList(); rvInspector(); rvDraw();
+  };
+  box.querySelectorAll("[data-ledit-cancel]").forEach((b) => (b.onclick = cancelEdit));
   box.querySelectorAll("[data-ledit-ok]").forEach((b) => (b.onclick = () => {
-    const id = Number(b.dataset.leditOk), t = box.querySelector(`[data-ledit-text="${id}"]`);
-    const en = t ? t.value.trim() : "", was = (RV.data.lines.find((l) => l.id === id) || {}).en || "";
-    RV.redo[id] = { ...(RV.redo[id] || {}), en: en && en !== was ? en : "" };
+    const id = Number(b.dataset.leditOk);
     RV.editing = null;
     rvRedoButton(); rvList(); rvInspector(); rvDraw();
-    toast("On the Redo list: press “↻ Redo” at the top to voice it");
+    if (RV.redo[id]) toast("On the Redo list: press “↻ Redo” at the top to voice it");
   }));
+  box.querySelectorAll("[data-ledit-text]").forEach((t) => (t.oninput = () => rvTypedEnglish(Number(t.dataset.leditText), t.value)));
   box.querySelectorAll("[data-lundo]").forEach((b) => (b.onclick = () => {
     delete RV.redo[Number(b.dataset.lundo)]; rvRedoButton(); rvList(); rvInspector(); rvDraw();
   }));
+  box.querySelectorAll("[data-lremove]").forEach((b) => (b.onclick = () => {
+    RV.redo[Number(b.dataset.lremove)] = { remove: true }; rvRedoButton(); rvList(); rvInspector(); rvDraw();
+    toast("It's taken out when you press “↻ Redo” at the top: the original plays there");
+  }));
   box.querySelectorAll("[data-ledit-text]").forEach((t) => (t.onkeydown = (ev) => {
     if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); box.querySelector(`[data-ledit-ok="${t.dataset.leditText}"]`).click(); }
-    if (ev.key === "Escape") { RV.editing = null; rvList(); }
+    if (ev.key === "Escape") cancelEdit();
   }));
   box.querySelectorAll("[data-cycle]").forEach((b) => (b.onclick = () => {
     const k = b.dataset.cycle, now = RV.dec.cues[k], q = RV.data.cues.find((c) => c.key === k);
@@ -1015,15 +1060,18 @@ function wireSpan(box, a, b) {
 // the dub says, with new English and Redo this line.
 function englishRow(l, ed) {
   if (RV.data.redub) {
-    const pending = RV.redo[l.id];
-    const can = ed && RV.data.redo_lines && (l.kind === "speech" || l.outcome);
-    const cls = { dubbed: "dub", unclear: "keep", japanese: "look", kept: "plain" }[l.outcome] || "plain";
+    const pending = RV.redo[l.id], kept = l.kind !== "speech", out = pending && pending.remove;
+    const can = ed && RV.data.redo_lines && (l.kind === "speech" || l.outcome || rvKeptWords(l));
+    const cls = { dubbed: "dub", unclear: "keep", japanese: "look", kept: "plain", removed: "plain" }[l.outcome] || "plain";
+    const label = l.outcome ? rvOutcomeLabel(l.outcome) : kept ? `Kept in ${rvLangName()}` : "";
+    const hint = kept && l.outcome !== "removed" ? `Type English to dub this line (it's in ${rvLangName()} now)` : "New English for this line: it's voiced again with it";
     return `<span class="lab">Dub says</span><span class="said-box">
-      ${l.outcome ? `<span class="chip ${cls}">${esc(RV_OUTCOME[l.outcome])}</span>` : ""}
-      <span>${l.en ? `“${esc(l.en)}”` : `<i class="muted">nothing: no English was voiced</i>`}</span>
-      ${can ? `<textarea data-redo-en="${l.id}" rows="2" placeholder="New English for this line (optional)">${esc((pending && pending.en) || "")}</textarea>
-        <span class="row"><button class="sm ${pending ? "primary" : ""}" data-redo="${l.id}">${pending ? "✓ Will be redone" : "↻ Redo this line"}</button>
-          ${pending ? `<button class="sm ghost" data-unredo="${l.id}">Don't redo</button>` : ""}</span>
+      ${label ? `<span class="chip ${cls}">${esc(label)}</span>` : ""}
+      <span>${l.en && !kept ? `“${esc(l.en)}”` : l.outcome === "removed" && l.en ? `<i class="muted">nothing (it said “${esc(l.en)}”)</i>` : `<i class="muted">nothing: no English was voiced</i>`}</span>
+      ${can && out ? `<span class="row" style="gap:6px"><span class="chip plain">✕ Taken out when you press Redo: the original plays here</span>
+          <button class="sm ghost" data-unredo="${l.id}">Undo</button></span>` : ""}
+      ${can && !out ? `<textarea data-redo-en="${l.id}" rows="2" placeholder="${esc(hint)}">${esc((pending && pending.en) || "")}</textarea>
+        <span class="row" style="gap:6px" data-redo-state="${l.id}">${rvRedoState(l)}</span>
         ${l.kind === "speech" ? `<span class="muted">Voice: ${esc(voiceFrom(l.voice_note || ""))}</span>
         ${/^house voice/.test(l.voice_note || "") ? "" : `<span class="row"><button class="sm ${pending && pending.other_voice ? "primary" : ""}" data-other="${l.id}"
           title="Voice it from ${/^own line/.test(l.voice_note || "") ? "the speaker's usual voice" : "this line's own clip"} instead">${pending && pending.other_voice ? "✓ Other voice" : "Try the other voice"}</button>
@@ -1032,6 +1080,31 @@ function englishRow(l, ed) {
   if (!ed || !(l.kind === "speech" || l.kind === "song" || l.kind === "wordless")) return "";
   return `<span class="lab">English</span><span><textarea data-en-pre="${l.id}" rows="2"
     placeholder="Ai Dub translates this line. Type here to use your own English instead.">${esc((RV.dec.lines[String(l.id)] || {}).en || "")}</textarea></span>`;
+}
+function rvRedoState(l) {
+  const pending = RV.redo[l.id], kept = l.kind !== "speech" && l.outcome !== "removed";
+  const take = l.kind === "speech" ? `<button class="sm ghost" data-remove="${l.id}" title="Take this line out of the dub: the original plays here and nothing is voiced">Don't dub this line</button>` : "";
+  if (pending) {
+    return `<span class="chip dub">✓ Will be redone${pending.en ? " with this English" : ""}</span><button class="sm ghost" data-unredo="${l.id}">Don't redo</button>${take}`;
+  }
+  if (kept) return `<span class="small muted">Once you type, it's on the Redo list.</span>`;
+  return `<button class="sm" data-redo="${l.id}">${l.outcome === "removed" ? "↻ Dub it again" : "↻ Redo this line"}</button>${take}`;
+}
+function rvWireRedoState(box) {
+  box.querySelectorAll("[data-redo]").forEach((b) => (b.onclick = () => {
+    const id = Number(b.dataset.redo), t = box.querySelector(`[data-redo-en="${id}"]`);
+    RV.redo[id] = { en: t ? t.value.trim() : "" };
+    rvRedoButton(); rvInspector(); rvList(); rvDraw();
+  }));
+  box.querySelectorAll("[data-unredo]").forEach((b) => (b.onclick = () => {
+    delete RV.redo[Number(b.dataset.unredo)];
+    rvRedoButton(); rvInspector(); rvList(); rvDraw();
+  }));
+  box.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = () => {
+    RV.redo[Number(b.dataset.remove)] = { remove: true };
+    rvRedoButton(); rvInspector(); rvList(); rvDraw();
+    toast("It's taken out when you press “↻ Redo” at the top: the original plays there");
+  }));
 }
 function wireEnglish(box) {
   box.querySelectorAll("[data-en-pre]").forEach((t) => {
@@ -1043,15 +1116,15 @@ function wireEnglish(box) {
     };
     t.onchange = () => { rvList(); rvDraw(); };
   });
-  box.querySelectorAll("[data-redo-en]").forEach((t) => (t.oninput = () => {
-    const id = Number(t.dataset.redoEn);
-    if (RV.redo[id]) RV.redo[id].en = t.value.trim();
-  }));
-  box.querySelectorAll("[data-redo]").forEach((b) => (b.onclick = () => {
-    const id = Number(b.dataset.redo), t = box.querySelector(`[data-redo-en="${id}"]`);
-    RV.redo[id] = { en: t ? t.value.trim() : "" };
-    rvRedoButton(); rvInspector(); rvList(); rvDraw();
-  }));
+  box.querySelectorAll("[data-redo-en]").forEach((t) => {
+    t.oninput = () => {
+      const id = Number(t.dataset.redoEn), l = RV.data.lines.find((x) => x.id === id), st = box.querySelector(`[data-redo-state="${id}"]`);
+      rvTypedEnglish(id, t.value);
+      if (st && l) { st.innerHTML = rvRedoState(l); rvWireRedoState(st); }
+    };
+    t.onchange = () => rvList();
+  });
+  rvWireRedoState(box);
   box.querySelectorAll("[data-asvoice]").forEach((b) => (b.onclick = async () => {
     const id = Number(b.dataset.asvoice), l = RV.data.lines.find((x) => x.id === id);
     b.disabled = true;
@@ -1069,10 +1142,6 @@ function wireEnglish(box) {
     const id = Number(b.dataset.other), t = box.querySelector(`[data-redo-en="${id}"]`);
     const was = RV.redo[id] || { en: t ? t.value.trim() : "" };
     RV.redo[id] = { ...was, other_voice: !was.other_voice };
-    rvRedoButton(); rvInspector(); rvList(); rvDraw();
-  }));
-  box.querySelectorAll("[data-unredo]").forEach((b) => (b.onclick = () => {
-    delete RV.redo[Number(b.dataset.unredo)];
     rvRedoButton(); rvInspector(); rvList(); rvDraw();
   }));
 }
@@ -1100,7 +1169,11 @@ async function rvRedoLines() {
   const ids = Object.keys(RV.redo);
   if (!ids.length) return;
   const changes = {};
+  let removed = 0, mute = 0;
   for (const id of ids) {
+    const l = RV.data.lines.find((x) => x.id === Number(id)) || {};
+    if (RV.redo[id].remove) { changes[id] = { remove: true }; removed++; continue; }
+    if (l.kind && l.kind !== "speech" && !RV.redo[id].en && !l.en) { mute++; continue; }  // kept, and nothing typed to say
     const ch = {};
     if (RV.redo[id].en) ch.en = RV.redo[id].en;
     const who = (RV.dec.lines[id] || {}).character;
@@ -1108,7 +1181,11 @@ async function rvRedoLines() {
     if (RV.redo[id].other_voice) ch.other_voice = true;
     changes[id] = ch;
   }
-  if (!confirm(`Voice ${ids.length} line${ids.length === 1 ? "" : "s"} again${Object.values(changes).some((c) => c.en) ? " with your English" : ""}? `
+  const voiced = Object.keys(changes).length - removed;
+  if (!voiced && !removed) return toast("Type English for the lines kept in the original first");
+  const what = [voiced ? `Voice ${voiced} line${voiced === 1 ? "" : "s"} again${Object.values(changes).some((c) => c.en) ? " with your English" : ""}` : "",
+    removed ? `${voiced ? "take" : "Take"} ${removed} line${removed === 1 ? "" : "s"} out of the dub (the original plays there)` : ""].filter(Boolean).join(" and ");
+  if (!confirm(`${what}? ` + (mute ? `(${mute} line${mute === 1 ? " has" : "s have"} no English yet and ${mute === 1 ? "stays" : "stay"} as ${mute === 1 ? "it is" : "they are"}.) ` : "")
     + "The original goes back while it's redone; every other line keeps its voice, so this takes minutes, not a whole redub.")) return;
   try {
     const r = await api(`/jobs/${RV.id}/lines/redo`, { body: { lines: changes } });
@@ -1349,7 +1426,7 @@ function rvInspectorBody(locked) {
     const [cls, label] = q ? cueState(q) : [ln && ln.kind === "speech" ? "dub" : "keep", ln && ln.kind === "speech" ? "Dub" : "Kept"];
     // Every line spoken under the subtitle, each with its own speaker: a subtitle two
     // people share needs both changeable.
-    const lns = q ? linesIn(q.start, q.end).filter((l) => l.kind === "speech" || l.kind === "song") : ln ? [ln] : [];
+    const lns = q ? linesIn(q.start, q.end).filter((l) => l.kind === "speech" || l.kind === "song" || rvKeptWords(l)) : ln ? [ln] : [];
     const voice = (l) => {
       const who = lineWho(l);
       const name = `<span class="vdot" style="background:${rvColor(who)}"></span>${esc(whoLabel(who))}`;
@@ -1458,8 +1535,9 @@ function rvWhy(q, ln) {
     return r.action === "dub" ? `Inside ${who} ${(RV_KINDS[r.kind] || "song").toLowerCase()} region, which you set to be dubbed.`
       : `Inside ${who} ${(RV_KINDS[r.kind] || "song").toLowerCase()} region: keeps the original.`;
   }
+  if (ln.kept_why === RV_REMOVED) return "You took this line out of the dub: the original plays here. Type English for it to dub it again.";
   if (ln.kind === "song") return ln.kept_why || "Kept as a song.";
-  if (ln.kind === "speech" && ln.fallback) return `Meant to be dubbed, but left in Japanese in the finished dub: ${ln.fallback}.`;
+  if (ln.kind === "speech" && ln.fallback) return `Meant to be dubbed, but left in ${rvLangName()} in the finished dub: ${ln.fallback}.`;
   if (flaggedLine(ln.id)) return `Held notes over music (${ln.sung.toFixed(2)}): the lyrics check decides unless you choose.`;
   if (ln.kind === "speech" && RV.data.flags.some((f) => f.kind === "nosub" && f.lines.includes(ln.id)))
     return "No English subtitle here: translated from what was heard.";
@@ -1573,7 +1651,7 @@ function rvDraw() {
   // Dub result (a finished dub)
   if (ys[6]) {
     const [oy, oh] = ys[6];
-    const col = { dubbed: C.dub, unclear: rvCss("--warn"), japanese: C.look, kept: C.keep };
+    const col = { dubbed: C.dub, unclear: rvCss("--warn"), japanese: C.look, kept: C.keep, removed: C.muted };
     for (const ln of RV.data.lines) {
       if (!ln.outcome) continue;
       const x0 = X(ln.start), x1 = X(ln.end);

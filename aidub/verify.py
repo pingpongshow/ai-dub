@@ -77,6 +77,62 @@ def prepare(job, rec: dict) -> dict:
 
 CHECK, SONGS, NOTES = "check", "songs", "notes"  # the check screen's tabs: nothing is left out, the rest is out of the way
 TITLE_LIKE = re.compile(r"[^a-z]+")
+KEPT_JOIN_S = 3.0      # kept lines this close together are one row ("Kept in Korean": a whole exchange in a crowd)
+# Songs a person kept (you, a show rule) or the titles: kept on purpose, not worth a flag each.
+KEPT_ON_PURPOSE = ("kept by you", "show rule", "opening/ending shared", "opening or end credits")
+
+
+def language(job, lines: list[L.Line]) -> str:
+    """The film's language code: what the subtitles step found, else what the lines say."""
+    from collections import Counter
+    code = ((job.get("subtitles") or {}).get("source_language") if job is not None else "") or ""
+    if not code:
+        langs = Counter(ln.source_lang for ln in lines if ln.source_lang)
+        code = langs.most_common(1)[0][0] if langs else ""
+    return code or "ja"
+
+
+def language_name(code: str) -> str:
+    """ "Korean" for ko: the check page once said "Left in Japanese" for a Korean film."""
+    return media.LANGUAGES[code][1].title() if code in media.LANGUAGES else code
+
+
+def kept_with_words(lines: list[L.Line], lang: str) -> list[L.Line]:
+    """Lines the dub left in the original that say real words: kept as background talk, a
+    crowd, a sound, or an automatically found song. Not one you took out, nor songs and
+    titles you or the show's rules kept, nor pure sounds ("はぁ", a bark)."""
+    from .align import ANIMAL_SOUND, says_words
+    out = []
+    for ln in lines:
+        if ln.kind not in (L.WORDLESS, L.BACKGROUND, L.CROWD, L.SONG) or ln.kept_why in (review.REMOVED, ANIMAL_SOUND):
+            continue
+        if ln.kind == L.SONG and (ln.decided == "keep" or ln.kept_why.startswith(KEPT_ON_PURPOSE)):
+            continue
+        if says_words(ln.source_text or "", lang, ln.duration):
+            out.append(ln)
+    return out
+
+
+def _kept_rows(lines: list[L.Line], lang: str) -> list[dict]:
+    """One "Kept in Korean" row per kept line with words; lines close together share a row."""
+    why = {L.WORDLESS: "kept as a sound", L.BACKGROUND: "kept as background talk", L.CROWD: "kept: several people at once"}
+    rows: list[list[L.Line]] = []
+    for ln in kept_with_words(lines, lang):
+        if rows and ln.kind == rows[-1][-1].kind and ln.start - rows[-1][-1].end <= KEPT_JOIN_S:
+            rows[-1].append(ln)
+        else:
+            rows.append([ln])
+    name = language_name(lang)
+    out = []
+    for group in rows:
+        first = group[0]
+        text = " ".join(x.source_text.strip() for x in group)
+        reason = why.get(first.kind) or (f"kept as a song ({first.kept_why})" if first.kept_why else "kept as a song")
+        out.append({"t": first.start, "end": group[-1].end, "kind": "kept", "group": SONGS if first.kind == L.SONG else CHECK,
+                    "title": f"Kept in {name}" + (f" ({len(group)} lines)" if len(group) > 1 else ""), "line": first.id,
+                    "lines": [x.id for x in group],
+                    "detail": f"“{text[:80]}”: {reason}. Type English for it to dub it."})
+    return out
 
 
 def _clock(t: float) -> str:
@@ -84,14 +140,14 @@ def _clock(t: float) -> str:
     return f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
 
 
-def unvoiced_cues(job, lines: list[L.Line]) -> list[dict]:
+def unvoiced_cues(job, lines: list[L.Line], also_flagged: list[L.Line] = ()) -> list[dict]:
     """Every dialogue subtitle no dubbed line covers: "left in Japanese" only counts lines,
     and a subtitle can lose its line altogether."""
     from .align import load_chosen
     from .subtitles.model import DIALOGUE
     out = []
     spans = [(ln.start, ln.end) for ln in lines if ln.kind == L.SPEECH and ln.take and not ln.fallback]
-    flagged = [(ln.start, ln.end) for ln in lines if ln.kind == L.SPEECH and ln.fallback]
+    flagged = [(ln.start, ln.end) for ln in lines if ln.kind == L.SPEECH and ln.fallback] + [(ln.start, ln.end) for ln in also_flagged]
     def covered(a, b, rows):
         return sum(max(0.0, min(b, y) - max(a, x)) for x, y in rows)
     for q in load_chosen(job, "english"):
@@ -133,12 +189,14 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
         out.append({"t": r["start"], "end": r["end"], "kind": "song", "group": SONGS,
                     "title": f"{label} {_clock(r['start'])} to {_clock(r['end'])}: original kept",
                     "detail": "; ".join(r.get("reasons", []))})
+    lang = language(job, lines)
+    said_in = language_name(lang)
     doubt: dict[str, list] = {}  # a character the gender model hears as the other gender, once each
     for ln in lines:
         if ln.kind != L.SPEECH:
             continue
         if ln.fallback:
-            out.append({"t": ln.start, "kind": "kept", "group": CHECK, "title": "Left in Japanese", "detail": f"“{ln.en[:60]}”: {ln.fallback}" if ln.en else ln.fallback, "line": ln.id})
+            out.append({"t": ln.start, "kind": "kept", "group": CHECK, "title": f"Left in {said_in}", "detail": f"“{ln.en[:60]}”: {ln.fallback}" if ln.en else ln.fallback, "line": ln.id})
         elif USER_DOUBT in ln.check_note:
             out.append({"t": ln.start, "kind": "unclear", "group": CHECK, "title": "Your English may not have come out right",
                         "line": ln.id, "detail": f"“{ln.en[:60]}”: " + ln.check_note.split(USER_DOUBT, 1)[-1].strip()})
@@ -176,8 +234,9 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
         out.append({"t": ls[0].start, "kind": "voice", "group": CHECK, "title": f"{name} may be the other gender",
                     "line": ls[0].id, "detail": f"The voice model hears most of {name}'s {len(ls)} lines as the other "
                     "gender. If they are, set their gender on the Voices page (their voice is made again), then redo them."})
+    out += _kept_rows(lines, lang)
     if job is not None:
-        out += unvoiced_cues(job, lines) + two_voices(job, lines)
+        out += unvoiced_cues(job, lines, kept_with_words(lines, lang)) + two_voices(job, lines)
         for a, b in job.qc.get("faces_one_person") or []:
             out.append({"t": 0.0, "kind": "note", "group": NOTES, "title": "Two voices may be one person",
                         "detail": f"{a} and {b} have the same face on screen. To merge them, see Shows → Voices."})
@@ -223,9 +282,10 @@ def view(store: Store, work_root: Path, jid: int) -> dict:
     redo = rec.get("verify") == "pending" and review.can_redo_lines(work)
     # (Dubs checked from before the lists were grouped have no group.)
     moments = [{"group": SONGS if m.get("kind") == "song" else CHECK, **m} for m in meta.get("moments", [])]
-    spoken = []
+    spoken, lang = [], ""
     if (work / "lines.json").exists():
         lines = L.load(work / "lines.json")
+        lang = language(None, lines)
         en = {ln.id: ln.en for ln in lines}
         moments = [{**m, "en": en.get(m["line"], "")} if m.get("line") is not None else m for m in moments]
         if redo:
@@ -236,7 +296,7 @@ def view(store: Store, work_root: Path, jid: int) -> dict:
                          "size": orig.stat().st_size if orig.name and orig.exists() else 0},
             "qc": {k: (rec.get("qc") or {}).get(k) for k in ("fallback_rate", "dubbed_lines", "free_timing", "readback", "dub_channels")},
             "can_redub": review.can_redub(work),
-            "can_redo_lines": redo, "lines": spoken,
+            "can_redo_lines": redo, "lines": spoken, "language": language_name(lang) if lang else "Japanese",
             "work_size": sum(f.stat().st_size for f in (work_root / f"job-{jid}").rglob("*") if f.is_file())}
 
 
