@@ -416,10 +416,12 @@ class Service:
             raise ValueError("this dub can't be redone from its review (its working files are gone)")
         if self.store.active_for(j["path"]):
             raise ValueError("this file is already in the queue")
+        # The original back first: when that can't be done (a file in the way), nothing else has
+        # moved yet. Setting the takes aside before it once left a second try with none to keep.
+        verify.put_back(self.store, jid)
         review.save_decisions(work, {**decisions, "started": True})
         kept = review.keep_locked(work)
         review.keep_last_dub(work, rec.get("review_decisions"))  # lines nothing changed keep their takes
-        verify.put_back(self.store, jid)
         review.reset_for_redub(work, Path(j["path"]))
         rec["verify"] = ""
         rec["redubbed"] = rec.get("redubbed", 0) + 1

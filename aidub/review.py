@@ -111,6 +111,8 @@ def keep_locked(work: Path) -> int:
     """Before a redub: the reviewed sections' lines as the dub has them, and their takes,
     set aside where the reset leaves them. Returns how many lines."""
     d = folder(work)
+    if not (work / "lines").is_dir() and (d / LOCKED_TAKES).is_dir() and (d / LOCKED_LINES).exists():
+        return len(L.load(d / LOCKED_LINES))  # already set aside by a try that stopped: keep it
     shutil.rmtree(d / LOCKED_TAKES, ignore_errors=True)
     (d / LOCKED_LINES).unlink(missing_ok=True)
     locks = load_decisions(work).get("locked") or []
@@ -374,6 +376,8 @@ def keep_last_dub(work: Path, applied: dict | None) -> int:
     """Before a redub: the dub's voiced lines and their takes set aside where the reset leaves
     them, with the review choices that dub was made with (`applied`). Returns how many lines."""
     d = folder(work)
+    if not (work / "lines").is_dir() and (d / PREV_TAKES).is_dir() and (d / PREV_LINES).exists():
+        return len(L.load(d / PREV_LINES))  # already set aside by a try that stopped: keep it
     shutil.rmtree(d / PREV_TAKES, ignore_errors=True)
     for name in (PREV_LINES, PREV_DECISIONS):
         (d / name).unlink(missing_ok=True)

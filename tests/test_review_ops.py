@@ -319,3 +319,31 @@ def test_a_show_rule_is_found_mid_episode(cfg, tmp_path, monkeypatch):
     assert len(found) == 1
     a, b, rule = found[0]
     assert abs(a - 110.0) < 2.0 and abs(b - 140.0) < 2.0 and rule["label"] == "Insert song"
+
+
+def test_a_redub_that_cant_put_the_original_back_moves_nothing(client, cfg, media_root):
+    # The Old Woman with the Knife: an older dub sat where the current one goes, the first try
+    # stopped after its takes were set aside, and the second try found none to keep.
+    c, svc = client
+    ep = synth.episode(media_root / "Stuck Show - S01E01.mkv")
+    jid = c.post("/api/jobs", json={"paths": [str(ep)], "review": "off"}).json()["added"][0]
+    svc.run_one(svc.store.next_queued())
+    work = cfg.work / f"job-{jid}"
+    choice = {"regions": [], "cues": {}, "lines": {}}
+    in_the_way = ep.with_name(ep.name + ".aidub-dubbed")
+    in_the_way.write_bytes(b"an older dub")
+    assert c.post(f"/api/jobs/{jid}/review/redub", json=choice).status_code != 200
+    assert (work / "lines").is_dir() and not (work / "review" / review.PREV_TAKES).exists()  # nothing moved
+    in_the_way.unlink()
+    assert c.post(f"/api/jobs/{jid}/review/redub", json=choice).status_code == 200
+    assert (work / "review" / review.PREV_LINES).exists() and (work / "review" / review.PREV_TAKES).is_dir()
+
+
+def test_setting_the_last_dub_aside_twice_keeps_the_first(tmp_path):
+    work = tmp_path / "job"
+    (work / "lines" / "00001").mkdir(parents=True)
+    (work / "lines" / "00001" / "take_0.wav").write_bytes(b"x")
+    L.save([L.Line(id=1, start=0, end=1, en="Hi.", take=str(work / "lines/00001/take_0.wav"))], work / "lines.json")
+    assert review.keep_last_dub(work, {}) == 1
+    assert review.keep_last_dub(work, {}) == 1     # a second try: the takes set aside stay
+    assert (work / "review" / review.PREV_TAKES / "00001" / "take_0.wav").exists()
