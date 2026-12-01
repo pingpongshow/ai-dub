@@ -1038,6 +1038,68 @@ def brief_block(brief: dict, batch: list[L.Line], names: dict) -> str:
     return "\n\n".join(out)
 
 
+FINAL_SYSTEM = ("You are the story editor of an English dub, reading its finished script scene by scene the way a "
+                "viewer will hear it, without the original. Answer with JSON only.")
+UNCLEAR_EN = "the English may not make sense here"
+
+
+def final_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[int, dict], prof: Profile,
+                lang: str, brief: dict, names: dict, rate: float | None) -> int:
+    """The finished English read back as a viewer hears it, scene by scene, with the film brief:
+    a line that doesn't follow from the one before, contradicts the story or the people in it,
+    still sounds translated, or has the wrong he/she is rewritten; one the editor can't mend is
+    flagged for a listen. Until this, nothing read the English after its last rewrite."""
+    convs, asked = [], []
+    for b in batches:
+        mine = [l for l in b if final.get(l.id, {}).get("en") and l.en_from not in OWN]
+        if not mine:
+            continue
+        ctx = _with_brief(_context_block(prof, {l.character for l in b}, lang, False, _said(b)), brief, b, names)
+        rows = [{"id": l.id, "speaker": names.get(l.character, l.character), "said": l.source_text,
+                 "english": final.get(l.id, {}).get("en", ""), **_length(l, rate)} for l in b]
+        user = (f"{ctx}\n\nThe scene's English, in order (`said` is what recognition heard in the original, "
+                "sometimes misheard):\n" + json.dumps(rows, ensure_ascii=False, indent=0) + "\n\n"
+                "Read the English alone, as a viewer. For each line that doesn't make sense where it is (doesn't "
+                "follow from what came before, contradicts the story or who the people are), still sounds "
+                "translated, or uses the wrong he/she, write the line as it should be, keeping what was meant"
+                + ("" if rate is None else " and about its length (target_syllables)") + ". Leave good lines out. "
+                "If you can't tell what a line should say, list it as unclear. Return {\"fixes\": [{\"id\": <id>, "
+                "\"en\": \"<line>\", \"why\": \"<few words>\"}], \"unclear\": [{\"id\": <id>, \"why\": \"<few words>\"}]}.")
+        convs.append([{"role": "system", "content": FINAL_SYSTEM}, {"role": "user", "content": user}])
+        asked.append({l.id for l in mine})
+    if not convs:
+        return 0
+    job.status(f"reading the finished English back ({len(convs)} scenes)")
+    by_id = {l.id: l for b in batches for l in b}
+    fixed = unclear = 0
+    for ids, reply in zip(asked, llm.chat_many(convs)):
+        try:
+            got = parse_json(reply)
+        except Exception:
+            continue
+        for f in got.get("fixes") or []:
+            try:
+                k, en = int(f.get("id")), _str(f.get("en"))
+            except (TypeError, ValueError):
+                continue
+            if k in ids and en and en != final[k]["en"]:
+                final[k] = {**final[k], "en": en, "short": ""}
+                fixed += 1
+        for u in got.get("unclear") or []:
+            try:
+                k = int(u.get("id"))
+            except (TypeError, ValueError):
+                continue
+            if k in ids and k in by_id and UNCLEAR_EN not in by_id[k].check_note:
+                note = f"{UNCLEAR_EN} ({_str(u.get('why'))[:60]})" if u.get("why") else UNCLEAR_EN
+                ln = by_id[k]
+                ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
+                unclear += 1
+    job.qc["final_check"] = {"scenes": len(convs), "fixed": fixed, "unclear": unclear}
+    job.log(f"read the finished English back: {fixed} lines mended, {unclear} flagged as maybe not making sense")
+    return fixed
+
+
 def _with_brief(ctx: str, brief: dict, batch: list[L.Line], names: dict) -> str:
     extra = brief_block(brief, batch, names)
     return f"{ctx}\n\n{extra}" if extra else ctx
@@ -1794,6 +1856,8 @@ def run(job: Job) -> None:
                 except Exception as exc:
                     job.log(f"rewrite reply unusable, keeping draft: {exc}")
             job.status("rewrote for speech", progress=0.95)
+        if job.cfg.get("translate.final_check", True) and not script:
+            final_check(job, llm, batches, final, prof, lang, brief, names, None if free else rate)
 
         for k, v in final.items():
             if k in by_id:

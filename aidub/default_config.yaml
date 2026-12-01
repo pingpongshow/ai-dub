@@ -94,6 +94,7 @@ translate:
   honorifics: keep          # keep | drop (per-show setting overrides)
   reflect: true             # translate -> reflect -> rewrite
   rewrite_every_line: true  # the rewrite makes every line natural spoken English, not only those the review noted
+  final_check: true         # read the finished English back, scene by scene: mend lines that don't make sense, flag the rest
   film_brief: true          # read the whole transcript first (story, who's who, how they talk, each scene) and
                             # give every scene's translation that brief
   lead: subtitle_verbatim   # audio: translate what was said (subtitles are hints); subtitle: dub the English

@@ -296,3 +296,18 @@ def test_the_brief_knows_each_speakers_gender_and_the_repair_reads_it(cfg, tmp_p
     assert T._repair_wanted(job, brief) and not T._repair_wanted(job, {})   # corrected without a brief
     job.set("transcript_repaired", "with brief")
     assert not T._repair_wanted(job, brief)
+
+
+def test_the_finished_english_is_read_back_and_mended(cfg, media_root):
+    # Nothing read the English after its last rewrite: a line that made no sense went to voicing.
+    from aidub import jobs as J, lines as L, translate as T
+    from aidub.service import Service
+    from tests.test_pipeline import run_service_job
+    from tests import synth
+    job = run_service_job(Service(cfg), synth.episode(media_root / "Readback (2020).mkv"))
+    assert job["status"] == J.DONE, job["message"]
+    qc = job["record"]["qc"]["final_check"]
+    assert qc["fixed"] >= 1 and qc["unclear"] >= 1
+    lines = L.load(cfg.work / f"job-{job['id']}" / "lines.json")
+    assert any(l.en == "Mended line here." for l in lines)
+    assert any(T.UNCLEAR_EN in l.check_note for l in lines)

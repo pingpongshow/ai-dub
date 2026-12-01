@@ -197,6 +197,12 @@ def llm_ops():
                 rows = re.findall(r'"id":\s*(\d+),\s*"text":\s*"([^"]*)"', user)
                 outs.append(json.dumps({"lines": [{"id": int(i), "text": t + "よ"} for i, t in rows]}))
                 continue
+            if '"fixes"' in user:  # the finished English read back: mend the first line, doubt the second
+                ids = re.findall(r'"id":\s*(\d+)', user)
+                outs.append(json.dumps({"fixes": [{"id": int(ids[0]), "en": "Mended line here.", "why": "didn't follow"}]
+                                        if ids else [],
+                                        "unclear": [{"id": int(ids[1]), "why": "can't tell"}] if len(ids) > 1 else []}))
+                continue
             if '"synopsis"' in user:  # the film brief
                 scenes = sorted(set(re.findall(r"\[scene (\d+)\]", user)))
                 outs.append(json.dumps({"synopsis": "A cook and his friends talk over dinner.",
