@@ -298,9 +298,10 @@ def test_the_brief_knows_each_speakers_gender_and_the_repair_reads_it(cfg, tmp_p
     assert not T._repair_wanted(job, brief)
 
 
-def test_the_finished_english_is_read_back_and_mended(cfg, media_root):
+def test_the_finished_english_is_read_back_and_mended(cfg, media_root, monkeypatch):
     # Nothing read the English after its last rewrite: a line that made no sense went to voicing.
     from aidub import jobs as J, lines as L, translate as T
+    monkeypatch.setenv("FAKE_LLM_FINAL", "1")
     from aidub.service import Service
     from tests.test_pipeline import run_service_job
     from tests import synth
