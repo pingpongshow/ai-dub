@@ -144,6 +144,7 @@ async function pageQueue() {
     <div id="needs"></div>
     <div class="section-head"><h2>In the queue</h2><span class="grow"></span><span class="small muted" id="qtotal"
       title="From how long earlier episodes took for each step; a stop for review isn't counted"></span>
+      <button class="sm ghost" id="qdrain" title="For a restart or an update: the episode being dubbed stops when its current step is done and carries on from there later; nothing new starts">Pause after this step</button>
       <button class="sm" id="qpause"></button></div>
     <div id="qpaused"></div>
     <div id="jobs"></div>
@@ -171,8 +172,13 @@ async function pageQueue() {
   $("#qpause").onclick = async () => {
     const now = !!(status && status.paused);
     if (!now && !confirm("Pause the queue? The episode being dubbed now finishes; nothing new starts until you resume.")) return;
-    try { status.paused = (await api("/queue", { body: { paused: !now } })).paused; } catch (e) { return fail(e); }
+    try { Object.assign(status, await api("/queue", { body: { paused: !now } })); } catch (e) { return fail(e); }
     pauseView();
+  };
+  $("#qdrain").onclick = async () => {
+    if (!confirm("Pause after this step? The episode being dubbed stops as soon as its current step is done, and carries on from the next step when the queue runs again. Nothing new starts until then.")) return;
+    try { const r = await api("/queue/drain", { body: {} }); Object.assign(status, { paused: r.paused, draining: r.draining }); } catch (e) { return fail(e); }
+    pauseView(); loadQueue();
   };
   pauseView();
   $("#selall").onclick = () => {
@@ -191,7 +197,11 @@ function pauseView() {
   if (!b) return;
   b.textContent = on ? "▶ Resume the queue" : "⏸ Pause the queue";
   b.classList.toggle("primary", on);
-  $("#qpaused").innerHTML = on ? `<div class="callout warn" style="margin-bottom:12px"><b>The queue is paused.</b> The episode being dubbed
+  const draining = !!(status && status.draining), d = $("#qdrain");
+  if (d) d.hidden = on;
+  $("#qpaused").innerHTML = draining ? `<div class="callout warn" style="margin-bottom:12px"><b>Pausing after this step.</b> The episode being
+    dubbed stops when its current step is done, and nothing new starts, so Ai Dub can be restarted safely. After a restart the queue runs as before; or press Resume.</div>`
+    : on ? `<div class="callout warn" style="margin-bottom:12px"><b>The queue is paused.</b> The episode being dubbed
     finishes; only titles you press Start now on run until you resume.</div>` : "";
 }
 
@@ -476,13 +486,15 @@ async function loadNeeds() {
           <span>${esc(j.message.replace(/^waiting for review:?\s*/, "") || "nothing flagged")}</span></div></div>
       <div class="btn-group"><button class="ghost sm" data-act="cancel" data-id="${j.id}">Remove</button>
         <button class="sm" data-log="${j.id}" data-name="${esc(j.path)}">Log</button>
-        <a class="button primary" href="#review/${j.id}">Review</a></div></div>`).join("")}
+        ${rerunMenu(j.id)}<a class="button primary" href="#review/${j.id}">Review</a></div></div>`).join("")}
     ${items.map((x) => `<div class="panel job needs">
       <div><div class="title">${epLabel(x.name)}</div>
         <div class="sub"><span class="ep-show">${esc(episode(x.name).show)}</span><span class="tag ok">Dubbed</span>
           <span>finished ${esc(ago(x.finished))} · ${plural(x.moments, "moment")} to listen to · original (${gb(x.original_size)}) set aside</span></div></div>
       <div class="btn-group"><a class="button primary" href="#verify/${x.id}" title="Listen to the dub, fix any line, then keep it or put the original back">Check the dub</a></div></div>`).join("")}
     </div>`;
+  loadNeeds.jobs = jobs;
+  wireRerun(box, () => { loadNeeds(); loadQueue(); refreshStatus(); });
   box.querySelectorAll("[data-log]").forEach((b) => (b.onclick = () => openLog(Number(b.dataset.log), b.dataset.name)));
   box.querySelectorAll("[data-use]").forEach((b) => (b.onclick = async () => {
     const subtitle = box.querySelector(`[data-pick-for="${b.dataset.use}"]`).value;
@@ -551,7 +563,7 @@ async function loadQueue() {
         ${early && !holding ? `<button class="sm" data-act="hold" title="Pause this episode at its review step, even if nothing is flagged">Stop for review</button>` : ""}
         ${j.status === "queued" ? `<button class="sm" data-act="up" title="Move up" ${i === 0 || jobs[i - 1].status !== "queued" ? "disabled" : ""}>↑</button><button class="sm" data-act="down" title="Move down" ${i === jobs.length - 1 ? "disabled" : ""}>↓</button>` : ""}
         <button class="sm" data-act="log">Log</button>
-        <button class="sm ghost" data-act="cancel" style="color:var(--bad)">${j.status === "queued" ? "Remove" : "Cancel"}</button>
+        <button class="sm ghost" data-act="cancel" style="color:var(--bad)">${j.status === "queued" && !j.started ? "Remove" : "Cancel"}</button>
       </div>
       </div>`;
   }).join("");
@@ -562,8 +574,15 @@ async function loadQueue() {
       try {
         if (act === "up" || act === "down") await api(`/jobs/${id}/move`, { body: { direction: act === "up" ? -1 : 1 } });
         if (act === "cancel") {
-          if (!confirm("Stop this episode and remove it from the queue? Its working files are deleted.")) return;
-          await api(`/jobs/${id}`, { method: "DELETE" });
+          const j = jobs.find((x) => x.id === id) || {};
+          if (j.status === "queued" && !j.started) {
+            if (!confirm("Remove this episode from the queue?")) return;
+            await api(`/jobs/${id}`, { method: "DELETE" });
+          } else {
+            if (!confirm("Stop this episode? What it has done so far is kept: Retry in History carries on from the last finished step, and Remove there deletes its working files.")) return;
+            await api(`/jobs/${id}/cancel`, { body: {} });
+            toast("Stopped; its working files are kept in History");
+          }
         }
         if (act === "start" || act === "unstart") await api(`/jobs/${id}/start-now`, { body: { on: act === "start" } });
         if (act === "hold") { await api(`/jobs/${id}/review/hold`, { body: {} }); toast("It will stop for review before anything is translated"); }
@@ -664,6 +683,7 @@ function renderHistory() {
           const j = pageHistory.jobs.find((x) => x.id === id);
           const pending = (j.record || {}).verify === "pending";
           if (!confirm(pending ? "Remove this episode from history? Its check and review files are deleted (the dub and the set-aside original stay; manage the original under Originals)."
+            : j.work_bytes ? `Remove this episode from history and delete its working files (${gb(j.work_bytes)})? Retry can't carry on from them after that.`
             : "Remove this episode from history? Any working files left are deleted.")) return;
           await api(`/jobs/${id}`, { method: "DELETE" });
         }
@@ -671,6 +691,35 @@ function renderHistory() {
       pageHistory(); refreshStatus();
     };
   });
+  wireRerun(box, () => { pageHistory(); refreshStatus(); });
+}
+
+// Run a job again from one of its steps: that step and the ones after it are done again.
+function canRerun(j) {
+  const r = j.record || {};
+  if (j.status === "done") return r.verify === "pending";   // its working files are kept until the check
+  return ["failed", "cancelled", "review"].includes(j.status) && (j.status === "review" || j.work_bytes > 0);
+}
+function rerunMenu(id) {
+  const steps = (status && status.steps) || [];
+  return `<select class="sm" data-rerun="${id}" title="Run this episode again from a step: what that step and the ones after it made is done again; the steps before it are kept" aria-label="Run again from a step">
+    <option value="">Run again from…</option>${steps.map((s) => `<option value="${esc(s.name)}">${esc(s.title)}</option>`).join("")}</select>`;
+}
+function wireRerun(box, after) {
+  box.querySelectorAll("[data-rerun]").forEach((sel) => (sel.onchange = async () => {
+    const step = sel.value, title = sel.options[sel.selectedIndex].text;
+    sel.value = "";
+    if (!step) return;
+    const j = ((pageHistory.jobs || []).concat(loadNeeds.jobs || [])).find((x) => x.id === Number(sel.dataset.rerun)) || {};
+    const pending = j.status === "done";
+    if (!confirm(`Run this episode again from “${title}”? What that step and the ones after it made is done again; the steps before it are kept.`
+      + (pending ? " The original goes back in place of the dub first." : ""))) return;
+    try {
+      const r = await api(`/jobs/${sel.dataset.rerun}/rerun`, { body: { from: step } });
+      toast(`Queued: ${r.message}`);
+    } catch (e) { return fail(e); }
+    after();
+  }));
 }
 
 // One attempt at an episode: the latest is a full row; earlier ones fold under it.
@@ -696,8 +745,10 @@ function historyRow(j, i, n) {
     <td class="actions"><div class="btn-group">
       ${r.verify === "pending" ? `<a class="button sm primary" href="#verify/${j.id}">Check</a>` : ""}
       ${j.status === "failed" ? `<button class="sm" data-act="retry" title="Continue from the step that failed">Retry</button>` : ""}
+      ${j.status === "cancelled" && j.work_bytes ? `<button class="sm" data-act="retry" title="Carry on from the last finished step">Retry</button>` : ""}
+      ${head && canRerun(j) ? rerunMenu(j.id) : ""}
       <button class="sm ghost" data-act="details">${open ? "Hide" : "Details"}</button>
-      <button class="sm ghost" data-act="remove" title="Remove from history (deletes any working files)">✕</button></div></td></tr>
+      <button class="sm ghost" data-act="remove" title="Remove from history (deletes its working files${j.work_bytes ? `, ${gb(j.work_bytes)}` : ""})">✕${j.work_bytes ? ` <span class="faint">${gb(j.work_bytes)}</span>` : ""}</button></div></td></tr>
     ${open ? `<tr class="detail"><td colspan="5">${historyDetail(j)}</td></tr>` : ""}`;
 }
 

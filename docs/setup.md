@@ -203,6 +203,18 @@ job.
    A restart in the middle of a job is safe too: the job resumes from its
    first unfinished step. But the step that was interrupted starts again,
    which can waste up to half an hour on translation or voicing.
+
+   To lose nothing, press **Pause after this step** on the Queue page: the
+   running episode stops as soon as its current step is done and nothing
+   new starts. A script can do the same and wait:
+
+   ```bash
+   curl -X POST http://<server>:8790/api/queue/drain
+   until curl -s http://<server>:8790/api/queue/idle | grep -q '"idle":true'; do sleep 10; done
+   ```
+
+   After the restart the queue runs again as it was before (paused or not),
+   and the episode carries on from its next step.
 2. Pull the new image and recreate the container with the same settings:
 
    ```bash
@@ -214,7 +226,7 @@ job.
    With Compose: `docker compose pull && docker compose up -d`. On Unraid:
    **Docker → Check for updates → Apply update**.
 3. Open browser tabs reload themselves when they notice the new version. A
-   review page with unsaved changes asks you to save first.
+   review page saves your choices as you make them, so nothing is lost.
 
 Models live in `/models` and survive updates. A model needs reinstalling
 only if the release notes say so (**Models → Reinstall**).

@@ -115,6 +115,8 @@ review:
   mode: unsure              # pause a job before translating for the review screen: off | unsure (only when
                             # something needs a look) | always; per show on its profile, per job when adding it
   draft_english: true       # with no English subtitles, a first translation under each line on the review screen
+  reuse_earlier: true       # a new job of a file reviewed before starts from that review (songs, subtitles, speakers)
+  learn_speakers: true      # a line you give to another speaker teaches the show's profile that voice (and who it isn't)
 
 songs:                      # songs keep the original voice; never translated
   detect_by_pitch: true     # held notes over music (FCPE pitch of the dialogue); subtitled ones get a lyrics check
