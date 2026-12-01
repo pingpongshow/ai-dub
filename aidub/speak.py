@@ -619,7 +619,8 @@ def run_speak(job: Job) -> None:
     run long or short, speed-factor versions and the shorter wording. The checks
     for all of them come next, in one load of the checking models."""
     lines = L.load(job.path("lines.json"))
-    todo = [ln for ln in lines if ln.dubbed and ln.en]
+    kept = _kept(job)  # a redub: lines nothing changed keep the dub before's takes
+    todo = [ln for ln in lines if ln.dubbed and ln.en and ln.id not in kept]
     takes = max(1, int(job.cfg.get("speak.takes", 2)))
     # Lines you asked to voice again get more takes, with seeds of their own.
     rounds = job.get("redo_rounds", {}) or {}
@@ -878,7 +879,8 @@ def run_check(job: Job) -> None:
     was checked keeps its score. A line whose takes all miss the same word after a
     round of retakes goes on to be reworded (condense) rather than voiced again."""
     lines = L.load(job.path("lines.json"))
-    todo = [ln for ln in lines if ln.dubbed and ln.en]
+    kept = _kept(job)  # a redub's unchanged lines keep their take and its scores
+    todo = [ln for ln in lines if ln.dubbed and ln.en and ln.id not in kept]
     items, fitted = [], []
     for ln in todo:
         items += _take_items(job, ln)
@@ -1006,6 +1008,12 @@ def run_check(job: Job) -> None:
 KEPT_FIT = ("readback_sig", "mix_heard", "mix_wer", "mix_missed", "extra_duck_db")
 
 
+def _kept(job: Job) -> set[int]:
+    """Lines a redub keeps exactly as the dub before had them (review.kept_from_last_dub)."""
+    from .review import kept_from_last_dub
+    return kept_from_last_dub(job)
+
+
 def _plan_fit(job: Job, lines: list[L.Line], rules: F.FitRules) -> list[L.Line]:
     """Each line's window and how its first take compares; the lines needing a
     speed factor or shorter wording. The first take is the one a speed-factor
@@ -1013,9 +1021,10 @@ def _plan_fit(job: Job, lines: list[L.Line], rules: F.FitRules) -> list[L.Line]:
     win = F.windows([l for l in lines if l.kind == L.SPEECH], job["scenes"]["cuts"], rules, job["ingest"]["duration"])
     job.set("fit_windows", {str(k): v for k, v in win.items()})
     plan = []
+    kept = _kept(job)
     for ln in lines:
         first = _line_dir(job, ln) / "take_0.wav"
-        if not (ln.dubbed and ln.en and first.exists()):
+        if ln.id in kept or not (ln.dubbed and ln.en and first.exists()):
             continue
         # A take already checked was trimmed then; trimming it again would rewrite it (and its score go stale).
         measured = media.duration(first) if kept_score(ln, str(first)) else F.trim(first)
@@ -1136,10 +1145,14 @@ def run_finalize(job: Job) -> None:
                       replace(rules, borrow=rules.short_borrow), job["ingest"]["duration"])
     counts = {"fits": 0, "speed_factor": 0, "shorter": 0, "stretched": 0, "fallback": 0, "padded": 0}
     free = F.free_timing(job)
+    kept = _kept(job)
     for ln in lines:
         if not ln.take:
             if ln.kind == L.SPEECH and ln.fallback:
                 counts["fallback"] += 1
+            continue
+        if ln.id in kept and Path(ln.take).exists():  # a redub's unchanged line: its final take as it was
+            counts["fits"] += 1
             continue
         d = _line_dir(job, ln)
         if free:  # the best take as it came out; the mix starts it with the original line
