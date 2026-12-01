@@ -127,7 +127,42 @@ function setDirty() {
   RV.dirty = true;
   const s = $("#rvSave");
   if (s) s.textContent = "Save";
+  rvAutosaveSoon();
 }
+// Your choices are saved in the background a moment after each change, so leaving the page
+// (or the browser closing) doesn't lose them. Save still saves at once.
+const RV_AUTOSAVE_MS = 2500;
+function rvAutosaveSoon() {
+  if (!RV || !RV.data || !RV.data.editable) return;
+  clearTimeout(RV.autoTimer);
+  RV.autoTimer = setTimeout(rvAutosave, RV_AUTOSAVE_MS);
+}
+async function rvAutosave() {
+  if (!RV || !RV.dirty || !RV.data.editable || RV.autoBusy) return;
+  RV.autoBusy = true;
+  const id = RV.id, sent = JSON.stringify(decisionsOut());
+  try {
+    await api(`/jobs/${id}/review`, { method: "PUT", body: JSON.parse(sent) });
+    if (RV && RV.id === id && JSON.stringify(decisionsOut()) === sent) {  // nothing changed meanwhile
+      RV.dirty = false;
+      const s = $("#rvSave");
+      if (s) s.textContent = "Saved";
+    }
+  } catch (e) { /* Save shows the error; the next change tries again */ }
+  finally { if (RV) RV.autoBusy = false; }
+}
+function rvFlushSave() {
+  // Leaving the page: whatever isn't saved yet goes now, even as the page closes.
+  if (!RV || !RV.dirty || !RV.data || !RV.data.editable) return;
+  clearTimeout(RV.autoTimer);
+  try {
+    fetch(`/api/jobs/${RV.id}/review`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(decisionsOut()) });
+    RV.dirty = false;
+  } catch (e) { /* the browser refused: the leave warning still shows */ }
+}
+window.addEventListener("hashchange", (ev) => { if (String(ev.oldURL || "").includes("#review/")) rvFlushSave(); });
+window.addEventListener("pagehide", rvFlushSave);
 // Reviewed sections -----------------------------------------------------------------------------
 // A stretch you marked reviewed is locked: nothing in it can be changed here, its lines aren't
 // voiced again, and a redub keeps them as the dub has them. Saved at once, not with Save.
@@ -221,11 +256,42 @@ function rvWireUnlock(box) {
 }
 function decisionsOut() {
   const regs = RV.dec.regions.slice().sort((a, b) => (a.source === "hidden" ? 0 : 1) - (b.source === "hidden" ? 0 : 1));
-  return { regions: regs, cues: RV.dec.cues, lines: RV.dec.lines };
+  return { regions: regs, cues: RV.dec.cues, lines: RV.dec.lines, reused: RV.dec.reused || null };
+}
+// Choices carried over from an earlier review of this file (the check page's Redo, or the file
+// added again): how many are still as they came, and Undo to clear them.
+function rvReusedLeft() {
+  const u = RV.dec.reused;
+  if (!u) return 0;
+  return (u.regions || []).filter((id) => RV.dec.regions.some((r) => r.id === id && r.source !== "hidden")).length
+    + (u.cues || []).filter((k) => RV.dec.cues[k]).length + (u.lines || []).filter((id) => RV.dec.lines[String(id)]).length;
+}
+function rvReusedBanner() {
+  const n = rvReusedLeft();
+  if (!n || !RV.data.editable) return "";
+  return `<div class="rv-note rv-reused" id="rvReused"><span>↺ <b>${n} choice${n === 1 ? "" : "s"} from your earlier review of this file applied.</b>
+    Songs kept, subtitles and speakers as you set them last time.</span> <button class="sm" id="rvReusedUndo">Undo</button></div>`;
+}
+function rvReusedUndo() {
+  const u = RV.dec.reused;
+  if (!u || !confirm("Clear the choices carried over from your earlier review? Ai Dub's own decisions apply to them again.")) return;
+  const regs = new Set(u.regions || []);
+  RV.dec.regions = RV.dec.regions.filter((r) => !regs.has(r.id) || rvSpanLocked(r.start, r.end));
+  for (const k of u.cues || []) delete RV.dec.cues[k];
+  for (const id of u.lines || []) delete RV.dec.lines[String(id)];
+  RV.dec.reused = null;
+  setDirty(); rvAutosave();
+  const b = $("#rvReused");
+  if (b) b.remove();
+  rvList(); rvInspector(); rvDraw();
+  toast("Cleared the choices from your earlier review");
 }
 // `chosen`: you pressed Keep (or Dub) yourself. Agreeing with Ai Dub's own keep is then still your
 // decision: the flag over it turns green rather than looking undecided.
 function setRegion(r, patch, chosen = false) {
+  if (patch.kind && RV_RULE_KINDS.has(patch.kind) && r.show_rule === undefined && !("show_rule" in patch) && ruleable(r)) {
+    patch = { ...patch, show_rule: true, label: RV_KINDS[patch.kind] };  // ticked from the start: the same music every episode
+  }
   if (rvGuard(Math.min(r.start, patch.start ?? r.start), Math.max(r.end, patch.end ?? r.end))) return;
   const list = RV.dec.regions;
   if (r.source === "user") {
@@ -253,8 +319,10 @@ function removeRegion(r) {
   if (RV.sel && RV.sel.id === r.id) RV.sel = null;
   setDirty();
 }
-// Show rules are looked for in the first 10 and the last 8 minutes (aidub.recurring).
-function ruleable(r) { return r.start < 600 || r.end > RV.data.duration - 480; }
+// Show rules are looked for anywhere in an episode (aidub.recurring.match_rules). An opening or
+// ending you mark is kept for every episode unless you untick it; a song only if you tick it.
+function ruleable(r) { return r.end - r.start >= 5; }
+const RV_RULE_KINDS = new Set(["opening", "ending"]);
 function addRegion(a, b, kind = "song") {
   if (b - a < 0.3 || rvGuard(a, b)) return null;
   const r = { id: `u-${Date.now()}`, start: +a.toFixed(2), end: +b.toFixed(2), kind, action: "keep", source: "user" };
@@ -321,6 +389,7 @@ function rvShell() {
       : d.redub ? `<div class="rv-note">This episode is dubbed. Everything here can still be changed: <b>Redub with these changes</b> puts the original back and dubs again from this point, keeping the analysis (no need to wait for it again). Hear <b>Dub</b> to listen to the current dub.</div>`
       : d.editable ? "" : d.can_hold ? `<div class="rv-note">You can look now. To change anything before it's dubbed, press <b>Stop for review</b>: the job pauses here even with nothing flagged.</div>`
       : `<div class="rv-note">This job is past its review step, so you can look but not change anything yet. Once it's dubbed, open the review again from its check page to change anything and redub.</div>`}
+    ${rvReusedBanner()}
     <div class="rv-body">
       <div class="rv-left">
         <div class="rv-video">
@@ -371,7 +440,7 @@ function rvShell() {
       <div class="rv-keys">
         <span><kbd>Space</kbd> play / pause</span><span><kbd>←</kbd><kbd>→</kbd> 1 s</span><span><kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> 5 s</span>
         ${d.editable ? `<span><kbd>I</kbd> <kbd>O</kbd> song starts / ends here</span><span><kbd>K</kbd> keep original</span><span><kbd>D</kbd> dub</span><span><kbd>S</kbd> song</span><span><kbd>Delete</kbd> remove region</span>` : ""}
-        ${d.editable ? `<span><kbd>V</kbd> reviewed to here</span>` : ""}<span><kbd>N</kbd> <kbd>P</kbd> next / previous to check</span>${RV.vf ? `<span><kbd>A</kbd> A/B: original, then dub</span>` : ""}<span><kbd>Z</kbd> zoom</span>
+        ${d.editable ? `<span><kbd>V</kbd> reviewed to here</span><span><kbd>1</kbd>–<kbd>9</kbd> speaker of the selected line</span><span><kbd>Shift</kbd>+click select lines</span>` : ""}<span><kbd>N</kbd> <kbd>P</kbd> next / previous to check</span>${RV.vf ? `<span><kbd>A</kbd> A/B: original, then dub</span>` : ""}<span><kbd>Z</kbd> zoom</span>
       </div>
     </div>
   </div>`;
@@ -739,7 +808,7 @@ function rvSubRows() {
       ${ln.kept_why && ln.kind === "song" ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
       ${ln.voice_note === "moved by pitch" ? `<span>· moved by pitch</span>` : ""}
       ${ln.fallback && ln.kind === "speech" ? `<span style="color:var(--bad)" title="${esc(ln.fallback)}">· left in Japanese in the dub</span>` : ""}</span>` : "";
-    return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
+    return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : ""} ${ln && RV.multi && RV.multi.has(ln.id) ? "multi" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
       <span class="t">${fmtT(c.start, false)}${shut ? `<span class="lk" title="Reviewed: locked">🔒</span>` : ""}</span><div class="x">${text}${draft}${dubSays}${change}${why}</div>
       ${c.cue && ed ? `<button class="chip ${cls}" data-cycle="${esc(c.key)}" title="Click: keep original / dub / Ai Dub decides">${esc(label)}</button>`
         : `<span class="chip ${cls}">${esc(label)}</span>`}</div>`;
@@ -794,8 +863,9 @@ function rvRulesHtml() {
       <select id="rvRuleMode"><option value="">Use the default</option><option value="off">Off</option><option value="unsure">When unsure</option><option value="always">Always</option></select></div>
     ${Object.entries(names).map(([k, [t, s]]) => `<label class="switch"><input type="checkbox" data-habit="${k}" ${habits[k] ? "checked" : ""}>
       <span><b>${t}</b><small>${s}</small></span></label>`).join("")}
-    <div class="rv-empty" style="padding:10px 10px 4px"><b style="color:var(--text)">Openings and endings for every episode</b><br>
-      Mark one as Opening or Ending, keep it, and tick "Use for every episode of this show".</div>
+    <div class="rv-empty" style="padding:10px 10px 4px"><b style="color:var(--text)">Openings, endings and songs for every episode</b><br>
+      Mark one as Opening or Ending and keep it: it is kept in every episode of this show, wherever the same music plays.
+      For a song, tick "Keep it in every episode of this show".</div>
     ${regs.map((x) => `<div class="frow"><span class="rv-time muted">${fmtT(x.start, false)}</span><div><b>${esc(x.label || x.kind)} · ${x.seconds} s</b>
       <span class="d">set on ${esc(x.episode || "")}</span> <button class="small" data-unrule="${esc(x.id)}">Remove</button></div></div>`).join("")}`;
 }
@@ -805,6 +875,19 @@ function rvListWire() {
   box.onmouseleave = () => (RV.listHover = false);
   box.querySelectorAll(".srow").forEach((row) => (row.onclick = (ev) => {
     if (ev.target.closest("button, textarea")) return;
+    const a = Number(row.dataset.a), b = Number(row.dataset.b);
+    if (ev.shiftKey && RV.anchor) {
+      // Shift-click: every line from the last clicked row to this one, for one speaker change.
+      const lo = Math.min(RV.anchor[0], a), hi = Math.max(RV.anchor[1], b);
+      RV.multi = new Set(RV.data.lines.filter((l) => (l.kind === "speech" || l.kind === "song") && l.start >= lo - 0.05 && l.end <= hi + 0.05)
+        .map((l) => l.id));
+      window.getSelection && window.getSelection().removeAllRanges();
+      rvList();
+      if (RV.multi.size > 1) toast(`${plural(RV.multi.size, "line")} selected: choose a speaker for all of them (a number key, or a line's speaker menu). Esc clears.`);
+      return;
+    }
+    RV.anchor = [a, b];
+    RV.multi = null;
     RV.sel = { type: "cue", id: row.dataset.key };
     rvSeek(Number(row.dataset.a));
     rvList(); rvInspector();
@@ -1069,18 +1152,73 @@ function rvGoFlag(i) {
 }
 
 // Speaker menu ------------------------------------------------------------------------------------------
+// Faster speaker changes: keys 1–9 give the selected line (or every line selected with
+// shift-click) to the episode's nine most-heard speakers, numbered in this menu; after a change,
+// the other lines of that voice in the same scene can follow with one click.
+function rvTopSpeakers() { return RV.data.speakers.slice(0, 9); }
+function rvSelectedLines(lineId) {
+  // The lines a speaker change applies to: the shift-click range, if this line is in it.
+  const many = RV.multi && RV.multi.size > 1 && (lineId == null || RV.multi.has(lineId)) ? [...RV.multi] : lineId != null ? [lineId] : [];
+  return many.map((id) => RV.data.lines.find((l) => l.id === id)).filter((l) => l && !rvLineLocked(l));
+}
+function rvSetWho(ids, character) {
+  for (const id of ids) {
+    const key = String(id), mine = { ...(RV.dec.lines[key] || {}) };
+    if (character) mine.character = character; else delete mine.character;
+    if (Object.keys(mine).length) RV.dec.lines[key] = mine; else delete RV.dec.lines[key];
+    // On a finished dub a new speaker only takes effect once the line is voiced again: put it on
+    // the list for Redo, which voices just these lines (a whole redub isn't needed for this).
+    if (RV.data.redub && RV.data.redo_lines) RV.redo[key] = { ...(RV.redo[key] || { en: "" }) };
+  }
+  if (RV.data.redub && RV.data.redo_lines) rvRedoButton();
+}
+function rvGiveTo(lines, character) {
+  // Give these lines to `character`, then offer the rest of the voice they came from in this scene.
+  if (!lines.length) return;
+  const was = lines.length === 1 ? lineWho(lines[0]) : null;
+  rvSetWho(lines.map((l) => l.id), character);
+  setDirty(); rvClosePop(); rvList(); rvInspector(); rvDraw();
+  if (lines.length > 1) toast(`${plural(lines.length, "line")} given to ${whoLabel(character)}`);
+  else if (character) rvOfferSameVoice(lines[0], was, character);
+}
+function rvOfferSameVoice(ln, was, character) {
+  // The other lines Ai Dub heard as the same voice (its own speaker label) in this scene, still
+  // with the speaker this line had: most often the same person throughout the scene.
+  document.querySelectorAll(".rv-also").forEach((x) => x.remove());
+  if (!ln.speaker) return;
+  const others = RV.data.lines.filter((l) => l.id !== ln.id && l.speaker === ln.speaker && l.scene === ln.scene
+    && (l.kind === "speech" || l.kind === "song") && lineWho(l) === was && !rvLineLocked(l));
+  if (!others.length) return;
+  const bar = document.createElement("div");
+  bar.className = "rv-also";
+  bar.innerHTML = `<span>Also give the other ${plural(others.length, "line")} of this voice in this scene to <b>${esc(whoLabel(character))}</b>?</span>
+    <button class="sm primary" data-also="yes">Move ${others.length === 1 ? "it" : "them"}</button><button class="sm ghost" data-also="no">No</button>`;
+  document.body.appendChild(bar);
+  const close = () => { clearTimeout(bar.timer); bar.remove(); };
+  bar.querySelector('[data-also="yes"]').onclick = () => {
+    close();
+    rvSetWho(others.map((l) => l.id), character);
+    setDirty(); rvList(); rvInspector(); rvDraw();
+    toast(`${plural(others.length + 1, "line")} now ${whoLabel(character)}'s`);
+  };
+  bar.querySelector('[data-also="no"]').onclick = close;
+  bar.timer = setTimeout(close, 12000);
+}
 function rvWhoMenu(ev, lineId) {
   rvClosePop();
   const l = RV.data.lines.find((x) => x.id === lineId);
   if (l && rvLineLocked(l)) return toast("🔒 This line is in a part marked reviewed. Unlock it to change it.");
+  const targets = rvSelectedLines(lineId);
   const pop = document.createElement("div");
   pop.className = "rv-pop";
-  const now = lineWho(RV.data.lines.find((l) => l.id === lineId));
-  pop.innerHTML = RV.data.speakers.map((s) => `<div class="pop-row"><button data-who="${esc(s.id)}"><span class="vdot" style="background:${rvColor(s.id)}"></span>${esc(s.name)}
+  const now = lineWho(l);
+  const top = new Map(rvTopSpeakers().map((s, i) => [s.id, i + 1]));
+  pop.innerHTML = (targets.length > 1 ? `<div class="muted small" style="padding:4px 8px">${plural(targets.length, "selected line")}:</div>` : "")
+    + RV.data.speakers.map((s) => `<div class="pop-row"><button data-who="${esc(s.id)}">${top.has(s.id) ? `<kbd class="pop-key" title="Press ${top.get(s.id)} with the line selected">${top.get(s.id)}</kbd>` : `<span class="pop-key"></span>`}<span class="vdot" style="background:${rvColor(s.id)}"></span>${esc(s.name)}
       <span class="muted small">${s.gender === "male" ? "man" : s.gender === "female" ? "woman" : ""}</span>${s.id === now ? " ✓" : ""}</button>
       ${s.sample ? `<button class="pop-play" data-play="${esc(s.sample)}" title="Hear ${esc(s.name)}'s voice">▶</button>` : ""}</div>`).join("")
     + `<hr><button data-who="own">Its own voice (this line's audio)</button><button data-who="new">New speaker…</button>`
-    + ((RV.dec.lines[String(lineId)] || {}).character ? `<button data-who="undo">Back to Ai Dub's choice</button>` : "");
+    + (targets.some((t) => (RV.dec.lines[String(t.id)] || {}).character) ? `<button data-who="undo">Back to Ai Dub's choice</button>` : "");
   document.body.appendChild(pop);
   const r = (ev.currentTarget || ev.target).getBoundingClientRect();
   pop.style.left = `${Math.min(window.innerWidth - 240, r.left)}px`;
@@ -1089,25 +1227,27 @@ function rvWhoMenu(ev, lineId) {
     e.stopPropagation();
     rvPlaySample(b.dataset.play, b);
   }));
-  const key = String(lineId);
-  const setWho = (character) => {
-    const mine = { ...(RV.dec.lines[key] || {}) };
-    if (character) mine.character = character; else delete mine.character;
-    if (Object.keys(mine).length) RV.dec.lines[key] = mine; else delete RV.dec.lines[key];
-    // On a finished dub a new speaker only takes effect once the line is voiced again: put it on
-    // the list for Redo, which voices just these lines (a whole redub isn't needed for this).
-    if (RV.data.redub && RV.data.redo_lines) { RV.redo[key] = { ...(RV.redo[key] || { en: "" }) }; rvRedoButton(); }
-  };
   pop.querySelectorAll("[data-who]").forEach((b) => (b.onclick = () => {
     const w = b.dataset.who;
-    if (w === "undo") setWho("");
+    if (w === "undo") rvGiveTo(targets, "");
     else if (w === "new") {
       const name = prompt("Name for the new speaker", "");
       if (!name) return rvClosePop();
-      setWho(`new:${name.trim()}`);
-    } else setWho(w);
-    setDirty(); rvClosePop(); rvList(); rvInspector(); rvDraw();
+      rvGiveTo(targets, `new:${name.trim()}`);
+    } else rvGiveTo(targets, w);
   }));
+}
+function rvNumberKey(n) {
+  // 1–9: the selected line(s) to the nth most-heard speaker.
+  const sp = rvTopSpeakers()[n - 1], s = RV.sel;
+  if (!sp) return;
+  let lineId = null;
+  if (s && s.type === "line") lineId = s.id;
+  else if (s && s.type === "cue") { const q = RV.data.cues.find((c) => c.key === s.id); const l = q && cueLine(q); lineId = l ? l.id : null; }
+  const lines = rvSelectedLines(lineId);
+  if (!lines.length) return toast("Select a line first (click it in the list)");
+  rvGiveTo(lines, sp.id);
+  if (lines.length === 1) toast(`Now ${sp.name}`);
 }
 const RV_READONLY = "Speakers can be changed while an episode waits for review, or once it's dubbed and not yet checked (then redub it).";
 let rvSampleAudio = null;
@@ -1186,7 +1326,7 @@ function rvInspectorBody(locked) {
         <div class="row" style="margin-top:6px"><span class="muted small">Grow to the</span><button class="sm" id="rvGrowB">‹ previous subtitle</button><button class="sm" id="rvGrowA">next subtitle ›</button></div>
         ${r.action === "keep" && ["opening", "ending", "song"].includes(r.kind) ? (ruleable(r)
           ? `<label class="row small" style="margin-top:8px"><input type="checkbox" id="rvRule" ${r.show_rule ? "checked" : ""}> Keep it in every episode of this show (Ai Dub finds the same music)</label>`
-          : `<p class="muted small" style="margin:8px 0 0">Only a song in the first 10 or the last 8 minutes can be kept for every episode.</p>`) : ""}` : ""}`;
+          : `<p class="muted small" style="margin:8px 0 0">A stretch this short is too little to find again in other episodes.</p>`) : ""}` : ""}`;
     if (!ed) return;
     $("#rvKind").onchange = (e) => { setRegion(r, { kind: e.target.value }); rvInspector(); rvDraw(); };
     const setTimes = () => {
@@ -1525,6 +1665,7 @@ function rvWire() {
   if ($("#rvNext")) { $("#rvNext").onclick = () => rvStepFlag(1); $("#rvPrev").onclick = () => rvStepFlag(-1); }
   if ($("#rvLock")) { $("#rvLock").onclick = () => rvLockHere(); $("#rvLockFrom").onclick = () => rvLockStart(); rvLockButton(); }
   if ($("#rvMark")) { $("#rvMark").onclick = () => rvMarkKey(); $("#rvMarkCancel").onclick = () => { RV.markIn = null; rvMarkButton(); rvDraw(); }; rvMarkButton(); }
+  if ($("#rvReusedUndo")) $("#rvReusedUndo").onclick = () => rvReusedUndo();
   if (d.editable) {
     $("#rvSave").onclick = () => rvSave(false);
     if ($("#rvStart")) $("#rvStart").onclick = () => rvSave(true);
@@ -1585,8 +1726,11 @@ function rvLoop() {
 async function rvRedub() {
   const n = Object.keys(RV.dec.cues).length + RV.dec.regions.filter((r) => r.source !== "hidden").length + Object.keys(RV.dec.lines).length;
   const locked = RV.locks.length ? ` The ${RV.locks.length === 1 ? "part" : `${RV.locks.length} parts`} you marked reviewed keep${RV.locks.length === 1 ? "s" : ""} the English and voices of this dub.` : "";
+  // How many lines are voiced again: the others keep their English and takes from this dub.
+  const plan = await api(`/jobs/${RV.id}/review/redub-plan`, { body: decisionsOut() }).catch(() => null);
+  const again = plan ? ` ${plural(plan.again, "line")} will be voiced again${plan.kept ? `; the other ${plural(plan.kept, "line")} keep${plan.kept === 1 ? "s" : ""} the English and voice they have now` : ""}.` : "";
   if (!confirm(`Put the original back, delete this dub and dub the episode again${n ? ` with your ${n} change${n === 1 ? "" : "s"}` : ""}? `
-    + "The analysis is kept, so it starts from translating." + locked)) return;
+    + "The analysis is kept, so it starts from translating." + again + locked)) return;
   try {
     const r = await api(`/jobs/${RV.id}/review/redub`, { body: decisionsOut() });
     RV.dirty = false;
@@ -1784,7 +1928,8 @@ document.addEventListener("keydown", (ev) => {
     setDirty(); rvList(); rvInspector(); rvDraw();
     toast(RV_ACTED[action]);
   };
-  if (k === " ") { ev.preventDefault(); $("#rvPlay").click(); }
+  if (/^[1-9]$/.test(k) && ed) { ev.preventDefault(); rvNumberKey(Number(k)); }
+  else if (k === " ") { ev.preventDefault(); $("#rvPlay").click(); }
   else if (k === "ArrowLeft" || k === "ArrowRight") { ev.preventDefault(); rvSeek(rvNow() + (k === "ArrowLeft" ? -1 : 1) * (ev.shiftKey ? 5 : 1)); }
   else if ((k === "i" || k === "I") && ed) { RV.markIn = null; rvMarkKey(); }
   else if ((k === "o" || k === "O") && ed && RV.markIn != null) rvMarkKey();
@@ -1808,8 +1953,8 @@ document.addEventListener("keydown", (ev) => {
   } else if ((k === "Delete" || k === "Backspace") && ed && sel && sel.type === "region") {
     const r = regionsNow().find((x) => x.id === sel.id);
     if (r) { removeRegion(r); rvInspector(); rvDraw(); rvList(); }
-  } else if (k === "Escape") { rvClosePop(); RV.sel = null; RV.markIn = null; rvInspector(); rvDraw(); }
+  } else if (k === "Escape") { rvClosePop(); RV.sel = null; RV.markIn = null; if (RV.multi) { RV.multi = null; rvList(); } rvInspector(); rvDraw(); }
 });
-window.addEventListener("beforeunload", (ev) => {
-  if (RV && RV.dirty && location.hash.startsWith("#review/")) { ev.preventDefault(); ev.returnValue = ""; }
+window.addEventListener("beforeunload", () => {
+  if (RV && RV.dirty && location.hash.startsWith("#review/")) rvFlushSave();  // saved, so nothing to warn about
 });
