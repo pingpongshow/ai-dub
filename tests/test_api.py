@@ -571,6 +571,7 @@ def test_a_character_set_to_the_other_gender_gets_a_new_house_voice(client):
     assert c.post("/api/profiles/dunes/characters/c8", json={"action": "set", "gender": "male"}).status_code == 200
     ch = svc.profiles.get("dunes").characters["c8"]
     assert ch["gender"] == "male" and "house" not in ch           # designed again at the next dub
+    assert ch["gender_by_user"]                                    # and no vote of the episodes changes it
     assert not (prof.root / "house" / "c8-1.wav").exists()
     # Setting the gender it already has keeps its voice.
     p2 = svc.profiles.get("dunes")

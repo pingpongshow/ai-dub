@@ -584,6 +584,8 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
                 if k in body and str(body[k]) != p.characters[cid].get(k, ""):
                     p.characters[cid][k] = str(body[k])
                     changed = True
+            if "gender" in body:
+                p.characters[cid]["gender_by_user"] = True  # your word stands: the episodes' vote never overrules it
             if changed and p.characters[cid].get("house"):
                 from .house import recast
                 recast(p, cid)  # its house voice was made for the other gender or age
