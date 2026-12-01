@@ -1573,7 +1573,7 @@ def test_track_filter_matches():
     assert not matches(dubbed, {"en"}, set())      # but not as a title in English to begin with
     assert not matches(with_en, {"ja"}, {"en"})
     assert matches(en_comment, set(), {"en"})      # nor does an English commentary
-    assert matches(untagged, {"und"}, set()) and not matches(untagged, {"ja"}, set())
+    assert matches(untagged, {"und"}, set()) and matches(untagged, {"ja"}, set())  # untagged may be Japanese
     assert matches({"error": "x"}, set(), {"en"}) and not matches({"error": "x"}, {"ja"}, set())
 
 

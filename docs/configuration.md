@@ -147,14 +147,16 @@ Edit these from the **Shows** page rather than by hand.
 | Dub voices | Shows → Settings → Voices | The actors' own voices, cloned from the film (`clone`), or house voices designed to suit each character (`house`). Default: `voice.mode`. A title can also be given its own choice when you add it (Add → Dub voices). |
 | Honorifics | Shows → Settings | Keep (-san, -kun…) or drop. Applies to lines translated from speech; lines dubbed from English subtitles keep the subtitle's wording. |
 | Style | Shows → Settings | Natural English, or close to the original |
-| Review before dubbing | Shows → Settings → Show rules | The default, Off, When unsure or Always |
+| Review before dubbing | Shows → Settings → Show rules | The default (Off), Off, When unsure or Always |
 | Subtitle habits | Shows → Settings → Show rules | Romaji lines are lyrics · italics in quotation marks are lyrics · "~ text ~" is a sign, not spoken · the narrator's opening is dubbed. All on by default; switch off what doesn't fit the show. |
 | Recurring regions | Shows → Settings → Show rules | Openings, endings and songs marked on a review page "for every episode". Remove them here. |
 | Characters | Shows → Voices | Rename, merge, split off wrongly matched clips, delete, and hear the references; merge suggestions for voices that sound alike. With house voices: hear each character's house voice, read the description it was designed from, and **Recast** it for the next dub |
 | Glossary | Shows → Glossary | Names and terms with their fixed English; click the English to change it |
 
 The review mode is chosen in this order: the episode's choice when you added
-it, then the show's rule, then `review.mode`.
+it (Add → More choices), then the show's rule, then `review.mode`. Whatever the
+mode, a film without English subtitles good enough to be the script waits to
+ask whether to dub it from the speech.
 
 ## Settings worth knowing
 
@@ -168,7 +170,7 @@ ones you're most likely to want are below.
 | `stages.recognize_ja` | Haas-ja-v1.0 | Japanese: the words come from this model (on Woman in the Dunes they matched the English subtitles' meaning more often than Qwen3-ASR's: closer on 33 % of lines, further on 12 %), timed by Qwen3's aligner. `enabled: false`, or the model not installed: Qwen3-ASR's words |
 | `voice.house.design_min_s` | `10` | Characters with less speech than this get one of the generic voices of their gender and age range instead of one designed for them |
 | `speakers.face_links`, `speakers.absorb_s` | `true`, `20` | Telling one actor from another: speakers whose lines show the same face talking are joined, and a speaker with less than this many seconds joins the main speaker of the same gender it sounds most like |
-| `review.mode` | `unsure` | Stop before translating: `off`, `unsure` (only when something needs a look) or `always`. Also on the Settings page. |
+| `review.mode` | `off` | Stop before translating: `off` (dub straight through; a film without English subtitles still asks first), `unsure` (only when something needs a look) or `always`. Also on the Settings page. |
 | `review.reuse_earlier` | `true` | A new job of a file you reviewed before (the check page's Redo, or the file added again) starts from that review: songs kept, subtitles chosen and speakers given carry over, matched by time and words. The review page says how many and has Undo. If the job doesn't stop for review, they are applied anyway. |
 | `review.learn_speakers` | `true` | When you give a line to another speaker on the review page, the show remembers its voice: as an example of the speaker you chose, and as "not" the one Ai Dub picked, so later episodes match that voice better. |
 | `review.draft_english` | `true` | When a film has no English subtitles, translate it once before the review so each line shows a draft English under the original. The translation that is voiced still runs after the review, with your changes. Adds about 3 minutes. |

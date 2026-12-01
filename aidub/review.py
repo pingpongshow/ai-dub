@@ -46,11 +46,15 @@ _lock = threading.Lock()
 
 # Settings and files ------------------------------------------------------------------------
 def mode(job) -> str:
+    """off unless the job or its show asks for the stop: the owner found the pause before
+    dubbing pointless and wanted films dubbed straight away. The English-subtitle check
+    isn't part of it: run() asks about a film whose subtitles can't be the script whatever
+    the mode (a film with no English subtitles at all waits before any work, in service)."""
     rules = ((job.profile.data.get("rules") or {}) if job.profile else {})
-    for m in (job.options.get("review"), rules.get("review"), job.cfg.get("review.mode", "unsure")):
+    for m in (job.options.get("review"), rules.get("review"), job.cfg.get("review.mode", "off")):
         if m in MODES:
             return m
-    return "unsure"
+    return "off"
 
 
 def folder(work: Path) -> Path:
@@ -214,6 +218,9 @@ def reset_for_redub(work: Path, live: Path) -> None:
 
 
 def run(job: Job) -> None:
+    """The subtitle gate first, in every review mode: with review off (the default) a film
+    whose English subtitles don't follow the speech still stops here and asks whether to
+    dub from the speech (service.allow_speech) rather than dubbing it unasked."""
     from . import translate
     trusted, why = translate.subtitles_trusted(job)
     if not trusted:
