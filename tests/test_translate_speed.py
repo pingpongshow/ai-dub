@@ -302,6 +302,8 @@ def test_the_finished_english_is_read_back_and_mended(cfg, media_root, monkeypat
     # Nothing read the English after its last rewrite: a line that made no sense went to voicing.
     from aidub import jobs as J, lines as L, translate as T
     monkeypatch.setenv("FAKE_LLM_FINAL", "1")
+    # (the stand-in translator's "word word word" has no full stop: every line would read as a fragment)
+    monkeypatch.setattr(T, "_part_of_sentence", lambda *a: False)
     from aidub.service import Service
     from tests.test_pipeline import run_service_job
     from tests import synth
@@ -312,3 +314,57 @@ def test_the_finished_english_is_read_back_and_mended(cfg, media_root, monkeypat
     lines = L.load(cfg.work / f"job-{job['id']}" / "lines.json")
     assert any(l.en == "Mended line here." for l in lines)
     assert any(T.UNCLEAR_EN in l.check_note for l in lines)
+
+
+def test_a_misheard_word_is_flagged_and_translated_for_what_was_likely_said(cfg, media_root, monkeypatch):
+    # "Uncle, you're in trouble" is good English: only the story shows 삼촌 should have been 삼천.
+    from aidub import jobs as J, lines as L, translate as T
+    monkeypatch.setenv("FAKE_LLM_MISHEAR", "1")
+    from aidub.service import Service
+    from tests.test_pipeline import run_service_job
+    from tests import synth
+    job = run_service_job(Service(cfg), synth.episode(media_root / "Misheard (2020).mkv"))
+    assert job["status"] == J.DONE, job["message"]
+    qc = job["record"]["qc"]["misheard_check"]
+    assert qc["flagged"] >= 1 and qc["mended"] >= 1
+    lines = L.load(cfg.work / f"job-{job['id']}" / "lines.json")
+    hit = [l for l in lines if T.MISHEARD in l.check_note and "may be" in l.check_note]
+    assert hit and any(l.en == "The likely words." for l in hit)
+
+
+def test_the_read_back_holds_back_polish_and_fragments():
+    from aidub import translate as T
+    assert T._small_change("Nobody.", "nobody")                         # case and punctuation
+    assert T._small_change("You have no talent for it.", "I have no talent for it.")   # I/you swapped
+    assert not T._small_change("He's here.", "She's here.")             # a he/she fixed
+    assert not T._small_change("Uncle, you're in trouble.", "Three thousand is a bit much.")
+    by_id = {k: None for k in range(1, 6)}
+    final = {1: {"en": "Our life is..."}, 2: {"en": "short and cruel."}, 3: {"en": "Rio."},
+             4: {"en": "Watching cola ads?"}, 5: {"en": "and then"}}
+    assert T._part_of_sentence(1, by_id, final)      # trails off
+    assert T._part_of_sentence(2, by_id, final)      # finishes the line before
+    assert T._part_of_sentence(3, by_id, final)      # a name called out
+    assert not T._part_of_sentence(4, by_id, final)  # a whole line that may not make sense
+    assert T._part_of_sentence(5, by_id, final)
+
+
+def test_the_second_recogniser_is_offered_where_it_heard_the_film_language_differently(cfg, tmp_path):
+    from aidub import translate as T
+    from aidub.job import Job
+    from aidub.profiles import Profiles
+    job = Job(cfg, 1, tmp_path / "ep.mkv", Profiles(cfg.appdata).get_or_create("Knife"), {})
+    job.set("diarization", {"segments": [{"start": 0.0, "end": 1.0}, {"start": 2.0, "end": 3.0},
+                                         {"start": 4.0, "end": 5.0}]})
+    job.set("events", [{"language": "ko", "text": "린도 봤어요"}, {"language": "ko", "text": "삼촌 좀 그런데."},
+                       {"language": "ja", "text": "ほラボロ。"}])
+    lines = [L.Line(id=1, start=0.0, end=1.0, kind=L.SPEECH, source_text="그림 도 박사 님", text_origin="asr"),
+             L.Line(id=2, start=2.0, end=3.0, kind=L.SPEECH, source_text="삼촌 좀 그런데", text_origin="asr"),
+             L.Line(id=3, start=4.0, end=5.0, kind=L.SPEECH, source_text="콜라 보는", text_origin="asr")]
+    got = T.also_heard(job, lines, "ko")
+    assert got == {1: "린도 봤어요"}   # the same words aren't offered, nor another language's
+
+
+def test_the_misheard_note_names_just_the_words():
+    from aidub import translate as T
+    assert T._may_be("삼촌 좀 그런데", "삼천 좀 그런데") == "삼촌 may be 삼천"
+    assert T._may_be("아 그림 도 박사 님 그 새끼 보냈 어요", "아 구름도 박사님 그 새끼 보냈어요") == "그림 도 박사 님 may be 구름도 박사님"

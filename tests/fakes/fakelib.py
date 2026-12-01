@@ -197,11 +197,17 @@ def llm_ops():
                 rows = re.findall(r'"id":\s*(\d+),\s*"text":\s*"([^"]*)"', user)
                 outs.append(json.dumps({"lines": [{"id": int(i), "text": t + "よ"} for i, t in rows]}))
                 continue
-            if '"fixes"' in user:  # the finished English read back: (FAKE_LLM_FINAL) mend the first line, doubt the second
+            if '"likely"' in user:  # misheard words: (FAKE_LLM_MISHEAR) the first line's words, surely something alike
+                said = re.findall(r'"id":\s*(\d+),\s*"speaker":\s*"[^"]*",\s*"said":\s*"([^"]+)"', user)
+                outs.append(json.dumps({"misheard": [{"id": int(said[0][0]), "heard": said[0][1], "likely": said[0][1] + "よ",
+                                                      "en": "The likely words.", "sure": True}]
+                                        if said and os.environ.get("FAKE_LLM_MISHEAR") else []}))
+                continue
+            if '"fixes"' in user:  # the finished English read back: (FAKE_LLM_FINAL) mend the first line, doubt the rest
                 ids = re.findall(r'"id":\s*(\d+)', user) if os.environ.get("FAKE_LLM_FINAL") else []
                 outs.append(json.dumps({"fixes": [{"id": int(ids[0]), "en": "Mended line here.", "why": "didn't follow"}]
                                         if ids else [],
-                                        "unclear": [{"id": int(ids[1]), "why": "can't tell"}] if len(ids) > 1 else []}))
+                                        "unclear": [{"id": int(i), "why": "can't tell"} for i in ids[1:]]}))
                 continue
             if '"synopsis"' in user:  # the film brief
                 scenes = sorted(set(re.findall(r"\[scene (\d+)\]", user)))

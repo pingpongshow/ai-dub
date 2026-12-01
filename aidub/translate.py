@@ -937,6 +937,8 @@ REPAIR_SYSTEM = ("You correct speech recognition errors in the transcript of a f
                  "mishears words as others that sound alike, and breaks them up. Using the lines around each one, write "
                  "what was most likely said, in the same language. Change only what is plainly wrong, keep the speaker's "
                  "way of talking, and never add meaning. If a line is fine, or you can't tell, return it unchanged.")
+ALSO_HEARD_NOTE = ("`also_heard`, where given, is what a second recogniser wrote for the same speech: where the two "
+                   "differ, what was said is often one of them or a word that sounds like both. ")
 REPAIR_BATCH = 40
 REPAIR_KEEP = 0.45   # a corrected line must still sound like what was heard
 
@@ -1041,6 +1043,51 @@ def brief_block(brief: dict, batch: list[L.Line], names: dict) -> str:
 FINAL_SYSTEM = ("You are the story editor of an English dub, reading its finished script scene by scene the way a "
                 "viewer will hear it, without the original. Answer with JSON only.")
 UNCLEAR_EN = "the English may not make sense here"
+# Read back on The Old Woman with the Knife, the editor rewrote 87 lines and flagged 47: many
+# rewrites were polish (some worse: "Just... seriously." became "It's just real"; "I" and
+# "you" swapped), and most flags were fragments heard in order or lines not matching the
+# scene notes. Only what's wrong is changed now; the rest is held back in code too.
+FINAL_RULES = ("A line is wrong only if it doesn't follow from what came before, contradicts the story or who the "
+               "people are, plainly sounds translated, or uses the wrong he/she. Don't polish a line that works, and "
+               "don't change who is talking to or about whom (I, you, he) unless the story makes it plainly wrong. "
+               "Short lines are normal speech: a fragment that finishes the line before or is finished by the next, "
+               "a name called out, a one-word answer is fine. The scene notes are rough summaries: a line that "
+               "doesn't match them, or a speaker they don't name, is not a problem.")
+PRONOUNS = {"i", "me", "my", "mine", "myself", "you", "your", "yours", "yourself", "we", "us", "our", "they",
+            "them", "their", "it", "its", "i'm", "you're", "we're", "they're", "i'll", "you'll", "i've", "you've",
+            "i'd", "you'd", "am", "are", "is", "was", "were"}
+GENDERED = {"he", "him", "his", "himself", "she", "her", "hers", "herself", "he's", "she's", "he'll", "she'll",
+            "man", "woman", "boy", "girl", "sir", "ma'am", "brother", "sister", "son", "daughter"}
+
+
+def _words_of(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def _small_change(old: str, new: str) -> bool:
+    """A rewrite not worth making: the same words (case and punctuation aside), or only a
+    swap of who is speaking to whom (I/you, my/your) with no he/she fixed. """
+    a, b = _words_of(old), _words_of(new)
+    if a == b:
+        return True
+    gone, added = set(a) - set(b), set(b) - set(a)
+    changed = gone | added
+    if changed & GENDERED:
+        return False
+    return bool(changed) and changed <= PRONOUNS and len(a) == len(b)
+
+
+ENDS_SENTENCE = re.compile(r"[.!?…][\"”')\]]*\s*$")
+
+
+def _part_of_sentence(k: int, by_id: dict, final: dict) -> bool:
+    """A line that finishes the one before it or is finished by the next ("Our life is...",
+    "slowly and painfully."): a fragment heard in order, not a line that makes no sense."""
+    en = final.get(k, {}).get("en", "").strip()
+    prev = final.get(k - 1, {}).get("en", "").strip() if (k - 1) in by_id else ""
+    trails = en.endswith(("...", "…", ",", "-", "—")) or not ENDS_SENTENCE.search(en)
+    continues = bool(prev) and (prev.endswith(("...", "…", ",", "-", "—")) or not ENDS_SENTENCE.search(prev))
+    return trails or continues or len(_words_of(en)) <= 1
 
 
 def final_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[int, dict], prof: Profile,
@@ -1051,20 +1098,22 @@ def final_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[i
     flagged for a listen. Until this, nothing read the English after its last rewrite."""
     convs, asked = [], []
     for b in batches:
-        mine = [l for l in b if final.get(l.id, {}).get("en") and l.en_from not in OWN]
+        # (a line re-translated for words recognition misheard is read, not rewritten from them again)
+        mine = [l for l in b if final.get(l.id, {}).get("en") and l.en_from not in OWN and not final[l.id].get("said")]
         if not mine:
             continue
         ctx = _with_brief(_context_block(prof, {l.character for l in b}, lang, False, _said(b)), brief, b, names)
-        rows = [{"id": l.id, "speaker": names.get(l.character, l.character), "said": l.source_text,
+        rows = [{"id": l.id, "speaker": names.get(l.character, l.character),
+                 "said": final.get(l.id, {}).get("said") or l.source_text,
                  "english": final.get(l.id, {}).get("en", ""), **_length(l, rate)} for l in b]
         user = (f"{ctx}\n\nThe scene's English, in order (`said` is what recognition heard in the original, "
                 "sometimes misheard):\n" + json.dumps(rows, ensure_ascii=False, indent=0) + "\n\n"
-                "Read the English alone, as a viewer. For each line that doesn't make sense where it is (doesn't "
-                "follow from what came before, contradicts the story or who the people are), still sounds "
-                "translated, or uses the wrong he/she, write the line as it should be, keeping what was meant"
-                + ("" if rate is None else " and about its length (target_syllables)") + ". Leave good lines out. "
-                "If you can't tell what a line should say, list it as unclear. Return {\"fixes\": [{\"id\": <id>, "
-                "\"en\": \"<line>\", \"why\": \"<few words>\"}], \"unclear\": [{\"id\": <id>, \"why\": \"<few words>\"}]}.")
+                "Read the English alone, as a viewer. " + FINAL_RULES + " For each line that is wrong, write the line "
+                "as it should be, keeping what was meant"
+                + ("" if rate is None else " and about its length (target_syllables)") + ". Leave every other line out. "
+                "If a viewer would be lost by a line and you can't tell what it should say, list it as unclear. Return "
+                "{\"fixes\": [{\"id\": <id>, \"en\": \"<line>\", \"why\": \"<few words>\"}], \"unclear\": "
+                "[{\"id\": <id>, \"why\": \"<few words>\"}]}.")
         convs.append([{"role": "system", "content": FINAL_SYSTEM}, {"role": "user", "content": user}])
         asked.append({l.id for l in mine})
     if not convs:
@@ -1082,7 +1131,7 @@ def final_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[i
                 k, en = int(f.get("id")), _str(f.get("en"))
             except (TypeError, ValueError):
                 continue
-            if k in ids and en and en != final[k]["en"]:
+            if k in ids and en and not _small_change(final[k]["en"], en):
                 final[k] = {**final[k], "en": en, "short": ""}
                 fixed += 1
         for u in got.get("unclear") or []:
@@ -1090,7 +1139,7 @@ def final_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[i
                 k = int(u.get("id"))
             except (TypeError, ValueError):
                 continue
-            if k in ids and k in by_id and UNCLEAR_EN not in by_id[k].check_note:
+            if k in ids and k in by_id and UNCLEAR_EN not in by_id[k].check_note and not _part_of_sentence(k, by_id, final):
                 note = f"{UNCLEAR_EN} ({_str(u.get('why'))[:60]})" if u.get("why") else UNCLEAR_EN
                 ln = by_id[k]
                 ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
@@ -1100,25 +1149,143 @@ def final_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[i
     return fixed
 
 
+ALSO_HEARD_TURN = 0.3   # a second-recogniser turn counts for a line when this share of it falls inside
+
+
+def also_heard(job: Job, lines: list[L.Line], lang: str) -> dict[int, str]:
+    """What the second recogniser (SenseVoice, run by the events step on each diarized turn)
+    wrote under each recognised line, where it heard the film's language and wrote something
+    different. Where two recognisers differ, what was said is often one of them or a word that
+    sounds like both; where they agree (both wrote 삼촌 for 삼천) only the story can tell."""
+    turns = (job.get("diarization") or {}).get("segments") or []
+    ev = job.get("events") or []
+    want = media.lang_code(lang or "")
+    if not turns or len(ev) != len(turns) or not want:
+        return {}
+    from .subtitles.clean import norm_chars
+    out: dict[int, str] = {}
+    for ln in lines:
+        if ln.kind != L.SPEECH or not ln.text_origin.startswith("asr") or not ln.source_text:
+            continue
+        said = []
+        for t, e in zip(turns, ev):
+            inside = min(t["end"], ln.end) - max(t["start"], ln.start)
+            text = str(e.get("text") or "").strip()
+            if (inside > ALSO_HEARD_TURN * max(0.01, t["end"] - t["start"]) and text
+                    and media.lang_code(str(e.get("language") or "")) == want):
+                said.append(text)
+        text = " ".join(said)
+        if text and norm_chars(text) != norm_chars(ln.source_text):
+            out[ln.id] = text
+    return out
+
+
+def _may_be(heard: str, likely: str) -> str:
+    """ "삼촌 may be 삼천": just the words that differ, when the rest is the same."""
+    a, b = heard.split(), likely.split()
+    m = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    diff = [(" ".join(a[i1:i2]), " ".join(b[j1:j2])) for op, i1, i2, j1, j2 in m.get_opcodes() if op != "equal"]
+    diff = [(x, y) for x, y in diff if re.sub(r"[\s\W]", "", x) != re.sub(r"[\s\W]", "", y)]  # (spacing alone)
+    if 0 < len(diff) <= 2 and all(x and y for x, y in diff):
+        return "; ".join(f"{x} may be {y}" for x, y in diff)
+    return f"{heard} may be {likely}"
+
+
+MISHEAR_SYSTEM = ("You check a film's speech-recognition transcript for words it misheard, using the story and the "
+                  "scene. Answer with JSON only.")
+MISHEAR_NOTE = ("Recognition sometimes writes a real word that sounds like the one spoken but makes no sense there: "
+                "삼천 (three thousand) written as 삼촌 (uncle) while two people haggle over a price; a nickname or name "
+                "written as ordinary words (a \"Picture Doctor\" no one in the story is); a common word written as a "
+                "rarer one. Both recognisers can make the same mistake, so judge by the story, not by whether they agree.")
+
+
+def misheard_check(job: Job, llm: "LLM", batches: list[list[L.Line]], final: dict[int, dict], lang: str,
+                   brief: dict, names: dict, heard2: dict[int, str]) -> int:
+    """Scene by scene, the recognised words that don't fit the story and a sound-alike that
+    does. The English read back alone can't catch these: "Uncle, you're in trouble" is good
+    English; it's the 삼촌 under it that should have been 삼천. Each is flagged for a listen,
+    with what it may be; one the reader is sure of gets English for the likely words."""
+    convs, asked = [], []
+    for b in batches:
+        mine = [l for l in b if l.text_origin.startswith("asr") and l.en_from not in OWN and final.get(l.id, {}).get("en")]
+        if not mine:
+            continue
+        rows = [{"id": l.id, "speaker": names.get(l.character, l.character), "said": l.source_text,
+                 **({"also_heard": heard2[l.id]} if l.id in heard2 else {}),
+                 "english": final.get(l.id, {}).get("en", "")} for l in b]
+        about = brief_block(brief, b, names)
+        user = ((f"{about}\n\n" if about else "") +
+                f"The scene, in order. `said` is what speech recognition wrote in {LANG_NAMES.get(lang, lang or 'the original')}; "
+                "`also_heard`, where given, is what a second recogniser wrote for the same speech; `english` is the dub's "
+                "line.\n" + json.dumps(rows, ensure_ascii=False, indent=0) + "\n\n" + MISHEAR_NOTE + " For each line, ask "
+                "whether every word in `said` fits the scene, the story and the lines around it. List only lines where a "
+                "word plainly doesn't fit and one that sounds like it would. Return {\"misheard\": [{\"id\": <id>, "
+                "\"heard\": \"<the words as written>\", \"likely\": \"<what was most likely said>\", \"en\": \"<the English "
+                "line for what was most likely said>\", \"sure\": <true only if the scene leaves little doubt>}]}.")
+        convs.append([{"role": "system", "content": MISHEAR_SYSTEM}, {"role": "user", "content": user}])
+        asked.append({l.id for l in mine})
+    if not convs:
+        return 0
+    job.status(f"looking for misheard words ({len(convs)} scenes)")
+    by_id = {l.id: l for b in batches for l in b}
+    flagged = mended = 0
+    for ids, reply in zip(asked, llm.chat_many(convs)):
+        try:
+            got = parse_json(reply)
+        except Exception:
+            continue
+        for m in got.get("misheard") or []:
+            try:
+                k = int(m.get("id"))
+            except (TypeError, ValueError):
+                continue
+            heard, likely, en = _str(m.get("heard")), _str(m.get("likely")), _str(m.get("en"))
+            if k not in ids or not heard or not likely or heard == likely:
+                continue
+            # A spelling or ending tidied (양보 for 양보해) that leaves the English as it is isn't
+            # worth a listen: only words whose meaning changes the line are flagged.
+            if not en or _small_change(final[k]["en"], en):
+                continue
+            ln = by_id[k]
+            note = _may_be(heard, likely)
+            if m.get("sure") is True and _sounds_alike(heard, likely):
+                full = ln.source_text.replace(heard, likely) if heard in ln.source_text else likely
+                final[k] = {**final[k], "en": en, "short": "", "said": full}
+                note += "; the English follows that"
+                mended += 1
+            if MISHEARD in ln.check_note:
+                ln.check_note = ln.check_note.replace(MISHEARD, f"{MISHEARD} ({note})", 1)
+            else:
+                ln.check_note = f"{ln.check_note}; {MISHEARD} ({note})" if ln.check_note else f"{MISHEARD} ({note})"
+            flagged += 1
+    job.qc["misheard_check"] = {"scenes": len(convs), "flagged": flagged, "mended": mended,
+                                "second_hearing": len(heard2)}
+    job.log(f"looked for misheard words: {flagged} lines flagged to listen to, {mended} of them re-translated")
+    return flagged
+
+
 def _with_brief(ctx: str, brief: dict, batch: list[L.Line], names: dict) -> str:
     extra = brief_block(brief, batch, names)
     return f"{ctx}\n\n{extra}" if extra else ctx
 
 
-def repair_transcript(job: Job, llm: "LLM", lines: list[L.Line], lang: str, brief: dict | None = None) -> int:
+def repair_transcript(job: Job, llm: "LLM", lines: list[L.Line], lang: str, brief: dict | None = None,
+                      heard2: dict[int, str] | None = None) -> int:
     """With no subtitle to go by, the English can only be as good as what was heard. Read in
     context, much of what recognition garbled can be told; each change stays close to the
     sounds heard, so this can't write a new line."""
     todo = [ln for ln in lines if ln.kind == L.SPEECH and ln.source_text and ln.text_origin == "asr"]
     if not todo:
         return 0
+    heard2 = heard2 or {}
     convs = []
     for k in range(0, len(todo), REPAIR_BATCH):
         part = todo[k:k + REPAIR_BATCH]
         about = (f"The film, as read in full: {brief['synopsis']}\n\n" if brief and brief.get("synopsis") else "")
         user = (f"{about}{LANG_NAMES.get(lang, lang)} transcript, in order. Before these lines:\n"
                 f"{json.dumps([l.source_text for l in todo[max(0, k - 6):k]], ensure_ascii=False)}\n\nLines:\n"
-                f"{json.dumps([{'id': l.id, 'text': l.source_text} for l in part], ensure_ascii=False, indent=0)}\n\n"
+                f"{json.dumps([{'id': l.id, 'text': l.source_text, **({'also_heard': heard2[l.id]} if l.id in heard2 else {})} for l in part], ensure_ascii=False, indent=0)}\n\n"
+                + (ALSO_HEARD_NOTE if any(l.id in heard2 for l in part) else "") +
                 'Return {"lines": [{"id": <id>, "text": "<line>"}]} with one entry per id.')
         convs.append([{"role": "system", "content": REPAIR_SYSTEM}, {"role": "user", "content": user}])
     by_id = {ln.id: ln for ln in todo}
@@ -1626,7 +1793,7 @@ def draft(job: Job, lines: list[L.Line]) -> int:
         brief = film_brief(job, llm, lines, names)
         repair = no_subs and _repair_wanted(job, brief)
         if repair:
-            repair_transcript(job, llm, lines, lang, brief)
+            repair_transcript(job, llm, lines, lang, brief, also_heard(job, lines, lang))
         exact, near = recall(job, lines)
         ctxs = [_with_brief(_context_block(prof, {l.character for l in b}, lang, False, _said(b)), brief, b, names)
                 for b in batches]
@@ -1735,7 +1902,7 @@ def run(job: Job) -> None:
         cues = outside_songs(cues, lines)
         brief = film_brief(job, llm, lines, names)
         if not cues and _repair_wanted(job, brief):
-            repair_transcript(job, llm, lines, lang, brief)
+            repair_transcript(job, llm, lines, lang, brief, also_heard(job, lines, lang))
             job.set("transcript_repaired", "with brief" if brief.get("synopsis") else True)
         elif not cues and job.get("transcript_repaired"):
             job.log("the transcript was corrected in context for the review's draft: not again")
@@ -1856,6 +2023,8 @@ def run(job: Job) -> None:
                 except Exception as exc:
                     job.log(f"rewrite reply unusable, keeping draft: {exc}")
             job.status("rewrote for speech", progress=0.95)
+        if job.cfg.get("translate.misheard_check", True) and not script:
+            misheard_check(job, llm, batches, final, lang, brief, names, also_heard(job, lines, lang))
         if job.cfg.get("translate.final_check", True) and not script:
             final_check(job, llm, batches, final, prof, lang, brief, names, None if free else rate)
 
