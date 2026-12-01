@@ -76,7 +76,7 @@ async function pageVerify(id) {
           <h4>When you're happy with it</h4>
           <div class="grid">
             <span class="lab">Original</span><span>${d.original.exists ? `${gbs(d.original.size)}, set aside next to the dub` : "already gone"}</span>
-            <span class="lab">Dubbed lines</span><span>${d.qc.dubbed_lines ?? "?"}${d.qc.fallback_rate != null ? ` · ${(d.qc.fallback_rate * 100).toFixed(1)} % left in Japanese` : ""}</span>
+            <span class="lab">Dubbed lines</span><span>${d.qc.dubbed_lines ?? "?"}${d.qc.fallback_rate != null ? ` · ${(d.qc.fallback_rate * 100).toFixed(1)} % left in ${esc(d.language || "the original")}` : ""}</span>
             ${d.qc.readback && d.qc.readback.lines ? `<span class="lab">Listened back</span><span>${d.qc.readback.lines - d.qc.readback.hard_to_hear} of ${d.qc.readback.lines} lines heard clearly in the finished track${d.qc.dub_channels === 6 ? " · 5.1" : ""}</span>` : ""}
             ${d.qc.free_timing ? `<span class="lab">Timing</span><span>latest start ${d.qc.free_timing.max_wait_s} s after its original</span>` : ""}
           </div>
@@ -268,9 +268,14 @@ function vfActionHtml(lid) {
     return `<div class="row" style="gap:6px"><button class="sm" data-vo="${lid}" title="Voice this line again with the same words: fresh takes, the best one is kept">↻ Voice again</button>
       <button class="sm" data-vv="${lid}" title="Voice it again with the other voice: from this line's own clip, or in the character's usual voice">Try the other voice</button>
       <button class="sm ghost" data-vw="${lid}" title="Change the English, then voice it again">Change words…</button>
+      <button class="sm ghost" data-vrm="${lid}" title="Take this line out of the dub: the original plays here and nothing is voiced">Don't dub this line</button>
       ${VF.speakers.length ? `<button class="sm ghost" data-vp="${lid}" title="Whose voice this line has: hear each speaker, give it to the right one, or make this line their voice">Voice…</button>`
         : `<a class="button sm ghost" href="#review/${VF.id}/${lid}" title="Give the line to another speaker on the review page">Other speaker…</a>`}</div>
       ${VF.voiceOpen === lid ? vfVoicePanel(lid) : ""}`;
+  }
+  if (r.remove) {
+    return `<div class="vf-marked"><span class="chip plain">✕ Taken out of the dub when you press the button above: the original plays here</span>
+      <div class="row" style="gap:6px"><button class="sm ghost" data-vx="${lid}">Undo</button></div></div>`;
   }
   const as = r.character ? vfSpeakerName(r.character) : "";
   return `<div class="vf-marked"><span class="chip dub">↻ Will be voiced again${as ? ` as ${esc(as)}` : ""}${r.other_voice ? " in the other voice" : ""}${r.en != null ? " with your words" : ""}</span>
@@ -340,6 +345,7 @@ function vfActions() {
       t.closest(".vf-act").scrollIntoView({ block: "nearest" });  // the box and its buttons in view
     }
   }));
+  root.querySelectorAll("[data-vrm]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); VF.redo[b.dataset.vrm] = { remove: true }; vfRedoSave(); vfActions(); }));
   root.querySelectorAll("[data-vx]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); delete VF.redo[b.dataset.vx]; vfRedoSave(); vfActions(); }));
   root.querySelectorAll("[data-vp]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
@@ -409,12 +415,15 @@ async function vfRedoGo() {
   if (!ids.length) return;
   const lines = {};
   for (const lid of ids) {
+    if (VF.redo[lid].remove) { lines[lid] = { remove: true }; continue; }
     const en = (VF.redo[lid].en || "").trim();
     lines[lid] = { ...(en && en !== (VF.en[lid] || "") ? { en } : {}), ...(VF.redo[lid].other_voice ? { other_voice: true } : {}),
       ...(VF.redo[lid].character ? { character: VF.redo[lid].character } : {}) };
   }
-  const words = Object.values(lines).filter((x) => x.en).length;
-  if (!confirm(`Voice ${ids.length} line${ids.length === 1 ? "" : "s"} again${words ? ` (${words} with your words)` : ""}?\n\n`
+  const words = Object.values(lines).filter((x) => x.en).length, out = Object.values(lines).filter((x) => x.remove).length;
+  const again = ids.length - out;
+  if (!confirm(`${[again ? `Voice ${again} line${again === 1 ? "" : "s"} again${words ? ` (${words} with your words)` : ""}` : "",
+    out ? `${again ? "take" : "Take"} ${out} line${out === 1 ? "" : "s"} out of the dub` : ""].filter(Boolean).join(" and ")}?\n\n`
     + "Each gets fresh takes and the best one is kept; every other line keeps its voice. The original goes back while this runs "
     + "(a few minutes), then the dub comes back here to check.")) return;
   try {

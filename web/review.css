@@ -156,3 +156,4 @@ button.chip { border: 0; cursor: pointer; font: inherit; font-size: 12px; font-w
   box-shadow: var(--shadow); font-size: 13px; }
 /* Choices carried over from an earlier review of the same file. */
 .rv-reused { display: flex; gap: 10px; align-items: center; justify-content: space-between; color: var(--text); background: var(--accent-soft); }
+.said-box .row, .said-edit .row { flex-wrap: wrap; }

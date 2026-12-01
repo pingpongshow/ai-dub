@@ -278,7 +278,7 @@ def draft_english(job: Job, lines: list[L.Line]) -> int:
 # Choices from an earlier review of the same file --------------------------------------------------
 REUSE_OVERLAP = 0.5     # an earlier line is this line when they share this much of the longer one ...
 REUSE_TEXT = 0.6        # ... and say much the same (a re-run hears a word or two differently)
-LINE_CHOICE = ("character", "en", "gender", "other_voice")
+LINE_CHOICE = ("character", "en", "gender", "other_voice", "remove")
 
 
 def _similar(a: str, b: str) -> bool:
@@ -790,9 +790,25 @@ def learn_move(job, prof, ln: L.Line, was: str) -> bool:
 
 
 # The data for the page -------------------------------------------------------------------------------
+REMOVED = "removed by you"  # a line you took out of the dub: its original plays, nothing voices it
+
+
+def remove_line(ln: L.Line) -> None:
+    """Take a line out of the dub: it keeps the original, like a sound (its English stays
+    with it, so "dub it again" needs nothing typed)."""
+    ln.kind, ln.kept_why, ln.decided = L.WORDLESS, REMOVED, "keep"
+    ln.fallback, ln.take, ln.take_scores, ln.fit, ln.check_note = "", "", {}, {}, ""
+
+
 def choose_voice(prof, ln: L.Line, choice: dict, new_chars: dict[str, str] | None = None) -> bool:
-    """The review's speaker choice for a line. True when it changed something."""
+    """The review's speaker choice for a line. True when it changed something. A line you
+    took out on the check page ("remove") stays out in a redub of the whole episode."""
     from . import voicebank
+    if choice.get("remove"):
+        if ln.kept_why == REMOVED:
+            return False
+        remove_line(ln)
+        return True
     who = str(choice.get("character", ""))
     if not who:
         return False
@@ -817,7 +833,7 @@ def user_english(d: dict) -> dict[int, str]:
     out = {}
     for lid, choice in (d.get("lines") or {}).items():
         text = str((choice or {}).get("en", "")).strip()
-        if text:
+        if text and not (choice or {}).get("remove"):
             out[int(lid)] = text
     return out
 
@@ -825,6 +841,8 @@ def user_english(d: dict) -> dict[int, str]:
 def outcome(ln: L.Line) -> str:
     """What a finished dub did with a line, for the review page's result lane."""
     from .speak import UNCLEAR, USER_DOUBT
+    if ln.kept_why == REMOVED:
+        return "removed"
     if ln.kind != L.SPEECH:
         return "kept" if ln.kind in (L.SONG, L.ENGLISH) else ""
     if ln.fallback:
@@ -887,7 +905,11 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
     their English and speaker as the user set them. The original is back at `live` by now.
     `saved`: the review's choices per line. A speaker chosen there and not yet given to the
     line is applied too: "Voice again" from the check page once re-voiced a line in the old
-    speaker's voice, again and again, while the review said someone else."""
+    speaker's voice, again and again, while the review said someone else.
+    {"remove": true} takes a line out of the dub (the original plays there; nothing is
+    voiced, but the mix after is made again). A line kept in the original (a sound, a
+    crowd, one you took out) is dubbed once it has English: given now, or its own from before.
+    Returns the lines to voice."""
     from .pipeline import STEP_NAMES
     lines = L.load(work / "lines.json")
     by_id = {ln.id: ln for ln in lines}
@@ -898,8 +920,14 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
         if not ln or is_locked(ln, locks):
             continue
         mine = (saved or {}).get(str(ln.id)) or {}
+        if ch.get("remove"):
+            remove_line(ln)
+            shutil.rmtree(work / "lines" / f"{ln.id:05d}", ignore_errors=True)
+            continue
         if not ch.get("character") and mine.get("character") and mine["character"] != ln.character:
             ch = {**ch, "character": mine["character"]}
+        if ln.kind != L.SPEECH and not (ch.get("en") or "").strip() and not ln.en:
+            continue  # nothing to say: it stays as it was
         if ch.get("en"):
             ln.en, ln.en_short, ln.en_from = str(ch["en"]).strip(), "", "user"
             if prof and ln.source_text:  # (used in later episodes only with translate.memory on)

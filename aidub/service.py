@@ -463,18 +463,28 @@ class Service:
                 raise ValueError("these lines are in a section you marked reviewed: unlock it to change them")
         if self.store.active_for(j["path"]):
             raise ValueError("this file is already in the queue")
-        # Remember the English and speakers for any later redub of the whole episode.
+        # Remember the English, speakers and lines taken out for any later redub of the whole
+        # episode. A line taken out loses the English written for it (a redub would dub it
+        # again from that); English for a line taken out before puts it back in.
         dec = review.load_decisions(work)
         for lid, ch in changes.items():
             mine = dec.setdefault("lines", {}).setdefault(str(lid), {})
+            if ch.get("remove"):
+                mine.pop("en", None)
+                mine["remove"] = True
+                continue
+            mine.pop("remove", None)
             mine.update({k: v for k, v in ch.items() if k in ("en", "character") and v})
         review.save_decisions(work, {**dec, "started": True})
         verify.put_back(self.store, jid)
         done = review.reset_for_lines(work, Path(j["path"]), changes, self.profiles.get(j["profile"]), dec.get("lines", {}))
+        out = sum(1 for k, ch in changes.items() if ch.get("remove") and int(k) not in done)
         rec["verify"] = ""
         self.store.update(jid, record=rec, finished=None, progress=0)
         self.store.requeue_front(jid)
-        msg = f"voicing {len(done)} line{'s' if len(done) != 1 else ''} again"
+        msg = "; ".join(x for x in (
+            f"voicing {len(done)} line{'s' if len(done) != 1 else ''} again" if done or not out else "",
+            f"taking {out} line{'s' if out != 1 else ''} out of the dub" if out else ""))
         self.store.update(jid, message=msg)
         self._wake.set()
         return f"the original is back; {msg}, then the dub is put together again"
