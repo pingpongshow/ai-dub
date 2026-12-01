@@ -1394,6 +1394,29 @@ def _speech_batches(lines: list[L.Line], windows: list[int]) -> list[list[L.Line
     return [b for b in ([l for l in b if not l.fallback] for b in _batches(lines, windows)) if b]
 
 
+def _one_at_a_time(job: Job, llm, missing: list[L.Line], lines: list[L.Line], make, failed: list[str]) -> dict[int, dict]:
+    """Lines a scene's answer left out, even asked again, asked for one by one (with the lines
+    before them as context): in The Old Woman with the Knife two scenes came back without their
+    lines every time, and 13 lines stayed in Korean. `failed`: replies that couldn't be read,
+    a piece of the first one is logged so the cause can be seen."""
+    if not missing:
+        return {}
+    if failed:
+        job.log(f"translation: {len(missing)} lines missing after asking twice; the first unusable answer began "
+                f"“{failed[0][:200]}”; asking for them one by one")
+    pos = {l.id: i for i, l in enumerate(lines)}
+    convs = [make([ln], [x for x in lines[max(0, pos[ln.id] - 4): pos[ln.id]] if x.kind == L.SPEECH]) for ln in missing]
+    got: dict[int, dict] = {}
+    for ln, reply in zip(missing, llm.chat_many(convs)):
+        try:
+            got.update({k: v for k, v in _collect(reply, {ln.id}).items() if v["en"]})
+        except Exception:
+            pass
+    left = [ln.id for ln in missing if ln.id not in got]
+    job.log(f"translation one by one: {len(got)} of {len(missing)} lines" + (f"; still none for lines {left}" if left else ""))
+    return got
+
+
 def draft(job: Job, lines: list[L.Line]) -> int:
     """A first English for every line to dub, shown under it on the review screen when the
     film has no English subtitles (else the review shows only the original language). One
@@ -1421,6 +1444,18 @@ def draft(job: Job, lines: list[L.Line]) -> int:
         prevs = [batches[bi - 1][-4:] if bi else [] for bi in range(len(batches))]
         replies = llm.chat_many([translate_prompt(b, p, c, rate_or_free, names, lead_by, near)
                                  for b, p, c in zip(batches, prevs, ctxs)])
+        answered: set[int] = set()
+        failed: list[str] = []
+        for b, reply in zip(batches, replies):
+            try:
+                answered |= {k for k, v in _collect(reply, {l.id for l in b}).items() if v["en"]}
+            except Exception:
+                failed.append(reply)
+        missing = [l for b in batches for l in b if l.id not in answered]
+        ctx_of = {l.id: c for b, c in zip(batches, ctxs) for l in b}
+        extra = _one_at_a_time(job, llm, missing, lines,
+                               lambda one, prev: translate_prompt(one, prev, ctx_of[one[0].id], rate_or_free, names, lead_by, near),
+                               failed) if len(missing) <= 200 else {}
     if repair:
         job.set("transcript_repaired", True)  # (the caller saves the lines, corrected, with their drafts)
     n = 0
@@ -1428,7 +1463,8 @@ def draft(job: Job, lines: list[L.Line]) -> int:
         try:
             got = _collect(reply, {l.id for l in b})
         except Exception:
-            continue
+            got = {}
+        got.update({k: v for k, v in extra.items() if k in {l.id for l in b}})
         for ln in b:
             if got.get(ln.id, {}).get("en"):
                 ln.en_draft = got[ln.id]["en"]
@@ -1536,11 +1572,19 @@ def run(job: Job) -> None:
                 # subtitle the missing line shares keeps its shared_with; only the
                 # missing lines are taken from the answer.
                 retry.append((prompt(b if script else missing, p, c, sh), {l.id for l in missing}))
+        failed = []
         for (_, ids), reply in zip(retry, llm.chat_many([r for r, _ in retry]) if retry else []):
             try:
                 drafts.update({k: v for k, v in _collect(reply, ids).items() if v["en"]})
             except Exception:
-                pass
+                failed.append(reply)
+        if not script:  # (the script modes share subtitles across lines: a line alone can't)
+            missing = [l for b in batches for l in b if not drafts.get(l.id, {}).get("en")]
+            ctx_of = {l.id: (c, sh) for b, c, sh in zip(batches, ctxs, shares) for l in b}
+            if len(missing) <= 200:
+                drafts.update(_one_at_a_time(job, llm, missing, lines,
+                                             lambda one, prev: prompt(one, prev, ctx_of[one[0].id][0], ctx_of[one[0].id][1]),
+                                             failed))
         job.check()
         job.status(f"translated {len(batches)} scenes", progress=0.5 if reflect else 1.0)
         if word_for_word:

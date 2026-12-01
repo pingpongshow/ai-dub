@@ -220,6 +220,8 @@ def llm_ops():
                       "short": " ".join(["word"] * max(1, int(int(n) * 0.75)))} for i, n in items]
             if os.environ.get("FAKE_LLM_MISHEARD") and lines:  # the first line's words made no sense
                 lines[0]["misheard"] = True
+            if os.environ.get("FAKE_LLM_DROP") and len(lines) > 1:  # a scene's answer comes back without its lines
+                lines = []
             outs.append("```json\n" + json.dumps({"lines": lines}) + "\n```")
         return {"outputs": outs}
     return {"chat": chat}

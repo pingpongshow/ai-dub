@@ -41,7 +41,9 @@ def test_a_confident_wrong_gender_fails_the_take(cfg):
     assert S._gender_verdict({}, "male", 0.8) == {}  # under a second: not judged
     clean = {"wer": 0.0, "missed": [], "words": 4, "sim": 0.3, "sim_median": 0.3, "seconds": 2.0}
     assert S._passes(clean, cfg) and not S._passes({**clean, "wrong_gender": True}, cfg)
-    assert not S._rescue({**clean, "wrong_gender": True}, cfg)
+    # Every word right: better than the original, flagged (a whole character heard so is in doubt instead).
+    assert S._rescue({**clean, "wrong_gender": True}, cfg)
+    assert not S._rescue({**clean, "wer": 0.25, "missed": ["x"], "wrong_gender": True}, cfg)
 
 
 def test_a_word_every_take_misses_is_found():
@@ -122,7 +124,9 @@ def test_lines_lost_in_the_mix_get_the_music_under_them_lowered_once(cfg, media_
 
 
 @needs_ffmpeg
-def test_a_take_in_the_wrong_gender_is_voiced_again(cfg, media_root, monkeypatch):
+def test_a_character_set_to_the_wrong_gender_is_flagged_and_still_dubbed(cfg, media_root, monkeypatch):
+    # The Old Woman with the Knife: Character 18, marked female, had 3 lines said word for word
+    # right left in Korean because the gender model heard a man in every take.
     monkeypatch.setenv("FAKE_GENDER", "pitch")
     job = _job(cfg, media_root, "Gender", "speak")
     for ch in job.profile.characters.values():  # every character set to the other gender
@@ -130,10 +134,11 @@ def test_a_take_in_the_wrong_gender_is_voiced_again(cfg, media_root, monkeypatch
     job.profile.save()
     from aidub import pipeline
     pipeline.run(job, until="check")
-    assert job.qc["takes_wrong_gender"] > 0 and job.qc["retakes"]["lines"] > 0
+    doubted = job.qc.get("gender_in_doubt") or {}
+    assert doubted
     lines = L.load(job.path("lines.json"))
-    wrong = [l for l in lines if any(s.get("wrong_gender") for s in l.take_scores.values())]
-    assert wrong and all(not l.take and "failed the back-check" in l.fallback for l in wrong)
+    theirs = [l for l in lines if l.character in doubted and l.kind == L.SPEECH and l.en]
+    assert theirs and all(l.take and not l.fallback and S.GENDER_DOUBT in l.check_note for l in theirs)
 
 
 @needs_ffmpeg
@@ -161,3 +166,24 @@ def test_a_word_no_seed_can_say_goes_to_rewording(cfg, media_root, monkeypatch):
     # Condense doesn't voice the same words with new seeds again.
     d = job.path("lines")
     assert not list(d.glob("*/cond0r_*.wav")) and list(d.glob("*/cond0a_*.wav"))
+
+
+def test_a_character_heard_as_the_other_gender_is_flagged_not_failed():
+    # Character 18 of The Old Woman with the Knife: marked female, 29 of 33 takes heard as a man.
+    from aidub import lines as L, speak
+
+    class J:
+        def __init__(self):
+            self.cfg = {}
+    a, b = L.Line(id=1, start=0, end=2, character="c18"), L.Line(id=2, start=3, end=5, character="c1")
+    items = [(a, "x", f"a{i}") for i in range(5)] + [(b, "x", f"b{i}") for i in range(5)]
+    scores = {f"a{i}": {"gender_p": 0.95, "wrong_gender": i < 4, "wer": 0.0} for i in range(5)}
+    scores.update({f"b{i}": {"gender_p": 0.9, "wrong_gender": i == 0, "wer": 0.0} for i in range(5)})
+    assert speak._gender_in_doubt(J(), items, scores) == {"c18": 0.8}
+    assert not any(scores[f"a{i}"]["wrong_gender"] for i in range(5))   # its takes aren't failed for it
+    assert scores["b0"]["wrong_gender"]                                  # one stray take still is
+    # Asked again (after retakes), the doubt holds.
+    assert speak._gender_in_doubt(J(), items, scores) == {"c18": 0.8}
+    # A take heard in the wrong gender but with every word right is still better than the original.
+    assert speak._rescue({"wer": 0.0, "missed": [], "wrong_gender": True}, {})
+    assert not speak._rescue({"wer": 0.2, "missed": ["x"], "wrong_gender": True}, {})

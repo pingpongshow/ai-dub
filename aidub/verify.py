@@ -21,7 +21,7 @@ from pathlib import Path
 from . import lines as L
 from . import corrections, media, originals, review
 from .jobs import Store
-from .speak import UNCLEAR, USER_DOUBT, VOICE_DOUBT
+from .speak import GENDER_DOUBT, UNCLEAR, USER_DOUBT, VOICE_DOUBT
 
 MEDIA = {"preview.mp4": "video/mp4", "dub.m4a": "audio/mp4", "subs.en.vtt": "text/vtt"}
 LATE_S = 0.5
@@ -133,6 +133,7 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
         out.append({"t": r["start"], "end": r["end"], "kind": "song", "group": SONGS,
                     "title": f"{label} {_clock(r['start'])} to {_clock(r['end'])}: original kept",
                     "detail": "; ".join(r.get("reasons", []))})
+    doubt: dict[str, list] = {}  # a character the gender model hears as the other gender, once each
     for ln in lines:
         if ln.kind != L.SPEECH:
             continue
@@ -162,12 +163,19 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
             out.append({"t": ln.start, "kind": "fast", "group": NOTES, "title": f"Played {tempo:.2f} times as fast", "line": ln.id,
                         "detail": f"“{ln.en[:60]}”"})
         for note in (ln.check_note or "").split("; "):
+            if note.startswith(GENDER_DOUBT):
+                doubt.setdefault(note.split(": ", 1)[-1], []).append(ln)
+                continue
             if note and UNCLEAR not in note and VOICE_DOUBT not in note and USER_DOUBT not in note and note != ln.fallback:
                 out.append({"t": ln.start, "kind": "note", "group": NOTES, "title": note[:1].upper() + note[1:], "line": ln.id,
                             "detail": f"“{ln.en[:60]}”" + (f" under “{ln.source_text[:30]}”" if ln.source_text else "")})
         if ln.voice_note.startswith("own line as reference ("):
             out.append({"t": ln.start, "kind": "note", "group": NOTES, "title": "Voiced from its own clip", "line": ln.id,
                         "detail": f"{ln.voice_note}: “{ln.en[:60]}”"})
+    for name, ls in doubt.items():
+        out.append({"t": ls[0].start, "kind": "voice", "group": CHECK, "title": f"{name} may be the other gender",
+                    "line": ls[0].id, "detail": f"The voice model hears most of {name}'s {len(ls)} lines as the other "
+                    "gender. If they are, set their gender on the Voices page (their voice is made again), then redo them."})
     if job is not None:
         out += unvoiced_cues(job, lines) + two_voices(job, lines)
         for a, b in job.qc.get("faces_one_person") or []:

@@ -771,6 +771,34 @@ def score_files(job: Job, items: list[tuple[L.Line, str, str]],
     return out
 
 
+GENDER_DOUBT = "the voice model hears most of this character's takes as the other gender: check their gender"
+GENDER_DOUBT_SHARE = 0.5   # this share of a character's judged takes heard as the other gender ...
+GENDER_DOUBT_MIN = 4       # ... of at least this many: the character's gender is in doubt, not each take
+
+
+def _gender_in_doubt(job: Job, items, scores: dict) -> dict[str, float]:
+    """Characters most of whose takes the gender model hears as the other gender. Then the
+    character's gender (or its voice) is what's wrong, not every take: The Old Woman with the
+    Knife's Character 18, marked female, failed 29 of 33 takes so, and 3 lines said word for
+    word right stayed in Korean. Their takes aren't failed for gender; their lines are flagged."""
+    judged: dict[str, list[bool]] = {}
+    for ln, _, p in items:
+        sc = scores.get(p) or {}
+        if "gender_p" in sc:
+            judged.setdefault(ln.character, []).append(bool(sc.get("wrong_gender") or sc.get("gender_doubted")))
+    out = {}
+    for cid, flags in judged.items():
+        share = sum(flags) / len(flags)
+        if cid and len(flags) >= GENDER_DOUBT_MIN and share >= GENDER_DOUBT_SHARE:
+            out[cid] = round(share, 2)
+    if out:
+        for ln, _, p in items:
+            sc = scores.get(p) or {}
+            if ln.character in out and sc.get("wrong_gender"):
+                sc["wrong_gender"], sc["gender_doubted"] = False, True
+    return out
+
+
 def short_text(text: str) -> bool:
     return len(_words(text)) <= 2
 
@@ -782,7 +810,7 @@ def _rescue(s: dict, cfg) -> bool:
     too ("Be my guest." at likeness 0.04): a burst of Japanese stands out far more to a viewer
     (recognition can't spell "peep-oo-pee-oo" or "Tanabe"), and it is flagged for a listen."""
     return s.get("wer", 1) <= float(cfg.get("speak.rescue_wer", 0.35)) and len(s.get("missed", [])) <= 1 \
-        and not s.get("wrong_gender")
+        and (not s.get("wrong_gender") or s.get("wer", 1) <= CLEAR_WER)  # every word right beats the original
 
 
 def _passes(s: dict, cfg) -> bool:
@@ -913,10 +941,13 @@ def run_check(job: Job) -> None:
         ln.fit.setdefault("scores", {})[p] = scores.get(p, {})
 
     def verdicts() -> dict[int, tuple[dict, str, str]]:
+        doubted.update(_gender_in_doubt(job, items, scores))
         mine: dict[int, dict] = {ln.id: {} for ln in todo}
         for ln, _, p in items:
             mine[ln.id][p] = scores.get(p, {})
         return {i: (m, *_verdict(m, job.cfg)) for i, m in mine.items()}
+
+    doubted: dict[str, float] = {}
 
     v = verdicts()
     first_failed = sum(1 for _, _, how in v.values() if how != "pass")
@@ -988,6 +1019,13 @@ def run_check(job: Job) -> None:
             ln.fallback = f"every take failed the back-check (best: WER {mine[best].get('wer')}, " \
                           f"similarity {mine[best].get('sim')})"
             failed += 1
+    if doubted:
+        prof = job.profile
+        for ln in todo:
+            if ln.character in doubted and GENDER_DOUBT not in ln.check_note:
+                note = f"{GENDER_DOUBT}: {prof.characters.get(ln.character, {}).get('name', ln.character)}"
+                ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
+        job.qc["gender_in_doubt"] = doubted
     L.save(lines, job.path("lines.json"))
     job.qc["failed_takes"] = failed
     if rescued:

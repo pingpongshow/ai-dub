@@ -231,3 +231,19 @@ def test_a_waiting_jobs_audio_is_kept_as_16_bit_unless_it_would_clip(tmp_path):
     back, sr = media.read_wav(tmp_path / "audio" / "source.wav")
     assert sr == 48000 and back.shape == quiet.shape and np.abs(back - quiet).max() < 1e-4
     assert media.compact(tmp_path) == 0                                 # once
+
+
+def test_lines_a_scene_answer_leaves_out_are_asked_for_one_by_one(cfg, media_root, monkeypatch):
+    # The Old Woman with the Knife: two scenes came back without their lines, asked twice, and
+    # 13 lines stayed in Korean.
+    from aidub import jobs as J, lines as L
+    from aidub.service import Service
+    from tests.test_pipeline import run_service_job
+    from tests import synth
+    monkeypatch.setenv("FAKE_LLM_DROP", "1")
+    job = run_service_job(Service(cfg), synth.episode(media_root / "Drop (2020).mkv"))
+    assert job["status"] == J.DONE, job["message"]
+    lines = L.load(cfg.work / f"job-{job['id']}" / "lines.json")
+    speech = [l for l in lines if l.kind == L.SPEECH]
+    assert speech and not [l.id for l in speech if l.fallback == "no translation"]
+    assert "translation one by one" in (cfg.work / f"job-{job['id']}" / "job.log").read_text()
