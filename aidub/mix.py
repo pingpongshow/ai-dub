@@ -240,6 +240,22 @@ def synced_take(job: Job, ln: L.Line, x: np.ndarray, cfg) -> tuple[np.ndarray, l
     return out, pieces
 
 
+def duck_span(x: np.ndarray, a: int, b: int, gain: float, ramp: int) -> None:
+    """Turns `x` down by `gain` from a to b (samples), in place, easing in and out over `ramp`
+    samples: the music under one line the finished track lost ("Watch out." heard as "Watch.")."""
+    lo, hi = max(0, a - ramp), min(len(x), b + ramp)
+    if hi <= lo or gain >= 1.0:
+        return
+    env = np.full(hi - lo, gain, dtype=np.float32)
+    k = a - lo
+    if k > 0:
+        env[:k] = np.linspace(1.0, gain, k, dtype=np.float32)
+    k = hi - b
+    if k > 0:
+        env[-k:] = np.linspace(gain, 1.0, k, dtype=np.float32)
+    x[lo:hi] *= env[:, None] if x.ndim == 2 else env
+
+
 def run(job: Job) -> None:
     lines = L.load(job.path("lines.json"))
     voice = V.Voice.load(job, lines)
@@ -304,6 +320,7 @@ def run(job: Job) -> None:
     kept = [(l.start, l.end) for l in lines if l.id not in dub_ids]
     own = [(l.start, l.end) for l in dubbed]
     over_kept = placed = 0
+    where: dict[int, tuple[int, int]] = {}  # samples each dubbed line plays over
     # The original is muted under all of a line's voice, also where it runs on past the line's times.
     heard = V.extents(job, lines, dubbed, voice)
     smoothing = P.level_for(cfg.get("mix.polish", "off"))
@@ -360,6 +377,7 @@ def run(job: Job) -> None:
             else:
                 v["dub"][a:b, 0] += x * share
         placed += 1
+        where[ln.id] = (a, b)
         v0, v1 = heard[ln.id]
         spans.append((min(v0, start) - 0.04, max(v1, ln.end) + 0.04))
         run_on = (ln.end + 0.04, start + len(x) / SR + 0.04)
@@ -371,12 +389,20 @@ def run(job: Job) -> None:
     g = keep_gain(total, spans, ramp_s=0.03)[:, None]
     duck = 10 ** (-abs(float(cfg.get("mix.extra_duck_db", 0.0))) / 20)
     duck_env = np.where(g < 1.0, duck, 1.0).astype(np.float32) if duck < 1.0 else 1.0
+    # Lines the listen-back couldn't hear in the last mix: the bed under them a little lower.
+    by_id = {ln.id: ln for ln in dubbed}
+    extra = [(where[i], 10 ** (-abs(float(by_id[i].fit.get("extra_duck_db") or 0)) / 20))
+             for i in where if by_id[i].fit.get("extra_duck_db")]
+    bed_e = {i: 0.0 for i in where}
+    dub_e = {i: 0.0 for i in where}
     quiet = between_lines(total, lines) if cfg.get("mix.room_tone", True) else None
     # A long 5.1 film runs to tens of GB here: each stem goes as soon as it's in its channel's mix.
     for v in [*groups.values(), *([around] if around else [])]:
         mixed = v.pop("mne")
         if duck < 1.0:
             mixed *= duck_env
+        for (a, b), k in extra:
+            duck_span(mixed, a, b, k, int(0.08 * SR))
         if quiet is not None:
             room = room_tone(v["dlg"], g[:, 0], quiet)
             room *= 1 - g
@@ -387,6 +413,10 @@ def run(job: Job) -> None:
         mixed += kept_part
         del kept_part
         if "dub" in v:
+            # How far the bed (music, effects, kept dialogue) sits below each dubbed line.
+            for i, (a, b) in where.items():
+                bed_e[i] += float(np.sum(mixed[a:b].astype(np.float64) ** 2))
+                dub_e[i] += float(np.sum(v["dub"][a:b].astype(np.float64) ** 2))
             mixed += v.pop("dub")
         v["out"] = mixed
     del quiet
@@ -440,12 +470,22 @@ def run(job: Job) -> None:
     job.qc["dub_channels"] = out.shape[1]
     job.qc["dubbed_lines"] = placed
     job.qc["quiet_lines_raised"] = raised
+    for i in where:
+        by_id[i].fit["bed_below_db"] = round(float(10 * np.log10((dub_e[i] + 1e-12) / (bed_e[i] + 1e-12))), 1)
+    if extra:
+        job.qc["lines_ducked"] = len(extra)
     if free:
         job.qc["free_timing"] = {"lines_waited": len(waited), "max_wait_s": round(max(waited, default=0.0), 2),
                                  "lines_early": sum(s < ln.start - 0.02 for (s, _), ln in zip(plan, dubbed)),
                                  "sped_up": sped, "ran_over_kept_lines": over_kept,
                                  "mean_wait_s": round(sum(waited) / len(waited), 2) if waited else 0.0}
         L.save(lines, job.path("lines.json"))
+    else:  # only what the mix measured (lines' times stay as they were saved)
+        saved = L.load(job.path("lines.json"))
+        for ln in saved:
+            if ln.id in where:
+                ln.fit["bed_below_db"] = by_id[ln.id].fit["bed_below_db"]
+        L.save(saved, job.path("lines.json"))
     if synced:
         ends = [ln.start + n - ln.end for ln, n, _ in synced]
         job.qc["sync"] = {"lines": len(synced), "split_at_pauses": sum(len(pc) > 1 for *_, pc in synced),

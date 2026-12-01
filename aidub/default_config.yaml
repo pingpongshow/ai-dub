@@ -153,6 +153,9 @@ speak:
   min_similarity: 0.10
   max_wer: 0.35
   rescue_wer: 0.35          # no take passed: one this close (at most one key word unclear) is used and flagged, not the original
+  check_gender: true        # a take of a second or more whose gender the gender model is sure of (gender_confidence)
+  gender_confidence: 0.8    # ... and that isn't its character's fails the check (likeness to a house voice lets it pass)
+  check_batch: 48           # takes the back-check recognises at once (16 before; the takes are short)
 
 fit:
   borrow_ms: 250
@@ -182,6 +185,8 @@ fit:
 readback:                   # the finished English track is listened to before delivery
   enabled: true
   min_clear: 0.5            # stop the job if less than this share of its lines can be heard in it
+  skip_clear_db: 15         # a line whose take passed the check, this far above the music under it, counts as heard unlistened
+  fix_duck_db: 6            # a line lost in the mix gets the music and effects under it this much lower, mixed once more (0: only flag it)
 
 condense:                   # lines that still don't fit get shorter English with the same meaning
   enabled: true
