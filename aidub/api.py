@@ -672,7 +672,7 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
     @app.post("/api/queue")
     def queue_set(paused: bool = Body(..., embed=True)):
         svc.set_paused(paused)
-        return {"paused": svc.paused, "draining": svc.draining}
+        return {"paused": svc.paused}  # (resuming also ends a drain)
 
     # Restarting when idle: pause after this step, then wait until nothing runs.
     @app.post("/api/queue/drain")

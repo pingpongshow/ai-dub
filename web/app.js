@@ -172,7 +172,7 @@ async function pageQueue() {
   $("#qpause").onclick = async () => {
     const now = !!(status && status.paused);
     if (!now && !confirm("Pause the queue? The episode being dubbed now finishes; nothing new starts until you resume.")) return;
-    try { Object.assign(status, await api("/queue", { body: { paused: !now } })); } catch (e) { return fail(e); }
+    try { Object.assign(status, await api("/queue", { body: { paused: !now } }), { draining: false }); } catch (e) { return fail(e); }
     pauseView();
   };
   $("#qdrain").onclick = async () => {
