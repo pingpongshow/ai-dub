@@ -6,8 +6,8 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from . import __version__, align, bwe, deliver, diarize, events, faces, ingest, mix, readback, recognize, review, scenes, separate, speak, translate, voicebank
-from .job import Cancelled, Job, Skipped
+from . import __version__, align, bwe, deliver, diarize, events, faces, ingest, media, mix, readback, recognize, review, scenes, separate, speak, translate, voicebank
+from .job import Cancelled, Job, Paused, Skipped
 from .subtitles import step as subtitles
 
 STEPS: list[tuple[str, str, Callable[[Job], None]]] = [
@@ -46,8 +46,17 @@ def run(job: Job, *, until: str | None = None) -> dict:
         job.check()
         job.step = name
         job.status(title, progress=0.0, step_index=i, steps=len(STEPS))
+        if name not in ("ingest", "scenes") and not job.is_done("scenes"):
+            scenes.start_shots(job)  # (the source is known: shot changes are found beside separation)
         t0 = time.time()
-        fn(job)
+        try:
+            fn(job)
+        except Paused:
+            if job.cfg.get("storage.compact_audio", True):
+                saved = media.compact(job.work)
+                if saved:
+                    job.log(f"waiting: the kept audio is now 16-bit, {saved / 2 ** 20:.0f} MB smaller")
+            raise
         job.check()  # a step cut short by a cancel or shutdown is not finished
         job.mark_done(name, time.time() - t0)
         if until and name == until:

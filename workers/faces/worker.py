@@ -130,22 +130,54 @@ def _feature(frames, t):
     return state["match"].feature(state["match"].alignCrop(small, row)).flatten().tolist()
 
 
-def _read(cap, start, end):
-    """Frames at 25 a second between two times, repeating or skipping to keep time."""
+FORWARD_S = 5.0     # a line starting this soon after the last frame read is reached by reading on
+
+
+class _Video:
+    """The film read line by line. Lines come in time order, mostly a few seconds apart: a
+    seek decodes from the keyframe before the line every time, where reading on from the
+    last frame decodes each frame once. So a line starting within FORWARD_S after the frame
+    last read is read forward to; one further on, or earlier (lines overlap), is sought."""
+
+    def __init__(self, cap, pos_msec: int, forward_s: float = FORWARD_S):
+        self.cap, self.pos, self.forward_s = cap, pos_msec, forward_s
+        self.frame, self.at = None, None
+        self.seeks = self.forwards = 0
+
+    def _next(self) -> bool:
+        ok, frame = self.cap.read()
+        self.frame, self.at = (frame, self.cap.get(self.pos) / 1000) if ok else (None, None)
+        return ok
+
+    def frames(self, start: float, end: float, fn=lambda f: f) -> list:
+        """The frames at 25 a second between two times, repeating or skipping to keep time,
+        each as fn makes it (resized at once: a line's 300 full-size frames are 2 GB)."""
+        # Reading on stops where a seek lands (the first frame from start on), so a line
+        # gets the same frames either way.
+        if self.frame is not None and self.at < start - 0.02 and start - self.at <= self.forward_s:
+            ok = True
+            while ok and self.at < start - 1e-6:  # where a seek lands: the first frame from start on
+                ok = self._next()
+            self.forwards += 1
+        else:
+            self.cap.set(self.pos, start * 1000)
+            ok = self._next()
+            self.seeks += 1
+        out, t = [], start
+        while ok and t < end:
+            while ok and self.at < t - 0.02:
+                ok = self._next()
+            if not ok:
+                break
+            out.append(fn(self.frame))
+            t += 0.04
+        return out
+
+
+def _read(video: _Video, start, end):
+    """Frames at 25 a second between two times, at the width they are watched."""
     import cv2
-    cap.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
-    out, t = [], start
-    ok, frame = cap.read()
-    while ok and t < end:
-        at = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-        while ok and at < t - 0.02:
-            ok, frame = cap.read()
-            at = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-        if not ok:
-            break
-        out.append(cv2.resize(frame, (WATCH_WIDTH, frame.shape[0] * WATCH_WIDTH // frame.shape[1])))
-        t += 0.04
-    return out
+    return video.frames(start, end, lambda f: cv2.resize(f, (WATCH_WIDTH, f.shape[0] * WATCH_WIDTH // f.shape[1])))
 
 
 def analyse(args):
@@ -157,13 +189,14 @@ def analyse(args):
     audio, sr = sf.read(args["audio"], dtype="float32")  # (reading a float file as int16 gives zeros)
     audio = (audio[:, 0] if audio.ndim > 1 else audio) * 32767
     cap = cv2.VideoCapture(args["video"])
+    video = _Video(cap, cv2.CAP_PROP_POS_MSEC)
     scale = min(1.0, 640 / WATCH_WIDTH)
     out = []
     try:
-        for ln in args["lines"]:
+        for ln in sorted(args["lines"], key=lambda l: float(l["start"])):
             a, b = float(ln["start"]), min(float(ln["end"]), float(ln["start"]) + MAX_LINE_S)
             faces = []
-            frames = _read(cap, a, b)
+            frames = _read(video, a, b)
             if len(frames) >= MIN_FRAMES:
                 mfcc = python_speech_features.mfcc(audio[int(a * sr): int(b * sr)], sr, numcep=13, winlen=0.025, winstep=0.010)
                 for t in _tracks(frames, scale):
@@ -177,7 +210,9 @@ def analyse(args):
             out.append({"id": ln["id"], "faces": faces})
     finally:
         cap.release()
-    return {"lines": out}
+    log(f"faces: {video.forwards} lines read on from the one before, {video.seeks} sought")
+    order = {ln["id"]: i for i, ln in enumerate(args["lines"])}
+    return {"lines": sorted(out, key=lambda r: order[r["id"]])}
 
 
 def prefetch(args):

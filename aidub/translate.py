@@ -170,22 +170,38 @@ def parse_json(text: str) -> dict:
 
 
 # Prompts ---------------------------------------------------------------------------------
-def _context_block(prof: Profile, chars_in_batch: set[str], lang: str, script: bool = False) -> str:
+GLOSSARY_MAX = 120
+
+
+def _context_block(prof: Profile, chars_in_batch: set[str], lang: str, script: bool = False,
+                   text: str | None = None) -> str:
+    """What every prompt of a batch is told about the show. With the batch's own text, only
+    the glossary terms said in it (and the names of its speakers) go along: a show's 120
+    terms with every scene of 36 lines were most of each prompt, and terms the scene never
+    says only invite the model to use them. Honorifics are a Japanese matter: a Korean
+    drama was told to keep "-san, -kun" "as anime fans expect"."""
     settings = prof.settings
     hon = "subtitle" if script else settings.get("honorifics", "keep")
-    cast = []
+    cast, names = [], set()
     for cid in sorted(chars_in_batch):
         ch = prof.characters.get(cid)
         if ch:
             bits = [b for b in (ch.get("gender"), ch.get("age")) if b]
             cast.append(f"- {ch['name']}" + (f" ({', '.join(bits)})" if bits else ""))
-    gl = [f"- {k} = {v['en']}" for k, v in sorted(prof.glossary.items(), key=lambda kv: -kv[1].get("count", 0))[:120]
-          if v.get("en")]
-    parts = [f"Source language: {LANG_NAMES.get(lang, lang or 'unknown')}.",
-             "Honorifics (-san, -kun, -chan, -senpai, -sama...): " +
-             ("exactly as the English subtitles write them." if hon == "subtitle"
-              else "keep them attached to names, as anime fans expect." if hon == "keep"
-              else "drop them and express the politeness naturally in English.")]
+            names.add(str(ch["name"]).casefold())
+    terms = sorted(prof.glossary.items(), key=lambda kv: -kv[1].get("count", 0))
+    if text is not None:
+        terms = [(k, v) for k, v in terms
+                 if k in text or k.casefold() in names or str(v.get("en", "")).casefold() in names]
+    gl = [f"- {k} = {v['en']}" for k, v in terms[:GLOSSARY_MAX] if v.get("en")]
+    parts = [f"Source language: {LANG_NAMES.get(lang, lang or 'unknown')}."]
+    if lang == "ja":
+        parts.append("Honorifics (-san, -kun, -chan, -senpai, -sama...): " +
+                     ("exactly as the English subtitles write them." if hon == "subtitle"
+                      else "keep them attached to names, as anime fans expect." if hon == "keep"
+                      else "drop them and express the politeness naturally in English."))
+    elif hon == "subtitle":
+        parts.append("Forms of address: exactly as the English subtitles write them.")
     if not script and settings.get("style") == "close":
         parts.append("Style: stay close to the original wording and sentence order wherever natural English allows.")
     if cast:
@@ -193,6 +209,11 @@ def _context_block(prof: Profile, chars_in_batch: set[str], lang: str, script: b
     if gl:
         parts.append("Glossary (always use these English renderings):\n" + "\n".join(gl))
     return "\n\n".join(parts)
+
+
+def _said(batch: list[L.Line]) -> str:
+    """A batch's original text, for picking the glossary terms it uses."""
+    return "\n".join(ln.source_text for ln in batch)
 
 
 SYSTEM_FREE_NOTE = "Lines start with the original but may run longer, so keep each line's full meaning. "
@@ -664,11 +685,18 @@ MISHEARD_NOTE = ('Add "misheard": true to a line whose source text makes no sens
                  'or words that fit nothing around them): speech recognition likely misheard it. Leave it out otherwise.')
 MISHEARD = "the original words may be misheard: listen to check"
 NO_DRAFT = "no English came back for this line"
+OWN = ("user", "memory")  # English the user wrote (here, or for the same words in an earlier episode): kept whole
+
+
+MEMORY_NOTE = ("memory_hint is how the show's owner wrote the English for a very similar line in another "
+               "episode: reuse its wording and names where this line says the same thing. ")
 
 
 def translate_prompt(batch: list[L.Line], prev: list[L.Line], ctx: str, rate: float | None, names: dict,
-                     lead_by: str = "audio") -> list[dict]:
-    """rate None: free timing (no length to fit)."""
+                     lead_by: str = "audio", memory: dict[int, dict] | None = None) -> list[dict]:
+    """rate None: free timing (no length to fit). memory: line id -> a near match from the
+    show's translation memory ({"source", "en"}), given as a hint."""
+    memory = memory or {}
     items = []
     for ln in batch:
         d = {"id": ln.id, "speaker": names.get(ln.character, ln.character), "text": ln.source_text,
@@ -681,9 +709,12 @@ def translate_prompt(batch: list[L.Line], prev: list[L.Line], ctx: str, rate: fl
             d["nearby_subtitle"] = ln.english_context
         if source_unsure(ln):
             d.update(UNSURE)
+        if ln.id in memory:
+            d["memory_hint"] = {"source": memory[ln.id]["source"], "en": memory[ln.id]["en"]}
         items.append(d)
     before = [{"speaker": names.get(l.character, l.character), "text": l.source_text} for l in prev]
     user = (f"{ctx}\n\nEarlier in the scene:\n{json.dumps(before, ensure_ascii=False)}\n\n"
+            + (MEMORY_NOTE if any("memory_hint" in d for d in items) else "") +
             "Lines to dub, in order. Translate what the source text says. subtitle_hint (a human English "
             "subtitle for the line) helps with names and nuance but loses to the source text when they "
             "disagree; take he/she from it when the source doesn't say who; nearby_subtitle may cover this and a neighbouring line, so use only the part that "
@@ -716,15 +747,32 @@ def reflect_prompt(batch: list[L.Line], ctx: str, rate: float | None, names: dic
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
+def note_ok(note: str) -> bool:
+    """The reflect pass found nothing to fix in a line ("ok", "OK.", "Fine")."""
+    return re.sub(r"[^a-z]", "", str(note).lower()) in ("", "ok", "okay", "fine", "good", "none", "noproblem",
+                                                         "noproblems", "noissues")
+
+
 def rewrite_prompt(batch: list[L.Line], ctx: str, rate: float | None, names: dict, draft: dict, notes: dict,
-                   system: str = SYSTEM) -> list[dict]:
+                   system: str = SYSTEM, todo: set[int] | None = None) -> list[dict]:
+    """todo: the lines to rewrite (those the review noted a problem with); the rest of the
+    scene goes along, read only, so a rewrite still fits what is said around it. Sent
+    whole, the model rewrote lines noted "ok" too ("Let's go." to "Come on, let's head
+    out."), and the scene's good lines were paid for twice. None: every line."""
+    lengths = (lambda ln: {}) if rate is None else (lambda ln: {"target_syllables": target_syllables(ln.duration, rate)})
+    chosen = [ln for ln in batch if todo is None or ln.id in todo]
     items = [{"id": ln.id, "speaker": names.get(ln.character, ln.character), "text": ln.source_text,
               "draft": draft.get(ln.id, {}).get("en", ""), "note": notes.get(ln.id, "ok"),
-              **({} if rate is None else {"target_syllables": target_syllables(ln.duration, rate)}),
-              **flags(ln)} for ln in batch]
-    user = (f"{ctx}\n\nRewrite the dub lines, fixing what each note says, so they sound natural when spoken"
+              **lengths(ln), **flags(ln)} for ln in chosen]
+    scene = "" if todo is None else (
+        "The whole scene, in order, as context only (never return these lines unless they are listed below):\n"
+        + json.dumps([{"id": ln.id, "speaker": names.get(ln.character, ln.character),
+                       "english": draft.get(ln.id, {}).get("en", "")} for ln in batch], ensure_ascii=False, indent=0)
+        + "\n\n")
+    user = (f"{ctx}\n\n{scene}Rewrite the dub lines" + (" below" if todo is not None else "")
+            + ", fixing what each note says, so they sound natural when spoken"
             + (" (length is free)" if rate is None else " and fit target_syllables")
-            + ". Keep lines that are already good. " + source_notes(items) + "\n"
+            + ("." if todo is not None else ". Keep lines that are already good.") + " " + source_notes(items) + "\n"
             f"{json.dumps(items, ensure_ascii=False, indent=0)}\n\n"
             'Return {"lines": [{"id": <id>, "en": "<final line>", "short": "<shorter alternative, about 75% '
             'of the syllables>"}]}.')
@@ -822,7 +870,7 @@ def _check_shorts(job: Job, llm: "LLM", lines: list[L.Line], lang: str) -> None:
         part = lines[i:i + 30]
         items = [{"id": ln.id, "text": ln.source_text, "full_english": ln.en, "options": {"a": ln.en_short},
                   **flags(ln)} for ln in part]
-        convs.append(meaning_check_prompt(items, _context_block(prof, {l.character for l in part}, lang, True),
+        convs.append(meaning_check_prompt(items, _context_block(prof, {l.character for l in part}, lang, True, _said(part)),
                                           SCRIPT_SYSTEM))
     ok: set[int] = set()
     for reply in llm.chat_many(convs, max_tokens=1024) if convs else []:
@@ -949,7 +997,7 @@ def said_once(job: Job, lines: list[L.Line]) -> list[L.Line]:
         p = out[-1] if out else None
         if (p is not None and p.kind == L.SPEECH and ln.kind == L.SPEECH and p.en and ln.en
                 and p.text_origin == "asr" and ln.text_origin == "asr" and p.character == ln.character
-                and not p.fallback and not ln.fallback and "user" not in (p.en_from, ln.en_from)
+                and not p.fallback and not ln.fallback and p.en_from not in OWN and ln.en_from not in OWN
                 and ln.start - p.end <= NEIGHBOUR_S and _repeats(p.en, ln.en, close=0.65)
                 and SequenceMatcher(None, p.source_text, ln.source_text).ratio() < 0.6):
             job.log(f"said twice: {ln.en!r} merged with {p.en!r}")
@@ -973,7 +1021,7 @@ def join_sentences(job: Job, lines: list[L.Line]) -> list[L.Line]:
     for ln in sorted(lines, key=lambda l: l.start):
         p = out[-1] if out else None
         if (p is not None and p.kind == L.SPEECH and ln.kind == L.SPEECH and p.en and ln.en
-                and not p.fallback and not ln.fallback and "user" not in (p.en_from, ln.en_from)
+                and not p.fallback and not ln.fallback and p.en_from not in OWN and ln.en_from not in OWN
                 and ln.start - p.end <= SENTENCE_GAP_S and ln.end - p.start <= SENTENCE_MAX_S
                 and not SENTENCE_END.search(p.en) and (p.character == ln.character or ln.en[:1].islower())):
             p.en = _joined(p.en, ln.en)
@@ -1002,7 +1050,7 @@ def split_two_voices(job: Job, lines: list[L.Line]) -> list[L.Line]:
     next_id = max((l.id for l in lines), default=0) + 1
     for ln in lines:
         out.append(ln)
-        if ln.kind != L.SPEECH or not ln.en or ln.fallback or ln.en_from == "user":
+        if ln.kind != L.SPEECH or not ln.en or ln.fallback or ln.en_from in OWN:
             continue
         ranked = main_speaker(turns, ln.start, ln.end)[2]
         total = sum(v for _, v in ranked)
@@ -1237,24 +1285,143 @@ def lyrics_check(job: Job, llm: "LLM", lines: list[L.Line], cues: list) -> int:
     return len(sure) + sung
 
 
+# Translation memory -----------------------------------------------------------------------
+# English the user writes on the review or check page is kept in the show's profile, so a
+# line said again in a later episode (a teacher's "おはようございます、皆さん" the user
+# rewrote) gets that English, and one almost the same gets it as a hint.
+MEMORY_KEY = "memory"
+MEMORY_NEAR = 0.8       # characters alike (difflib ratio of the normalised text) for a hint
+MEMORY_MIN_CHARS = 4    # shorter lines ("はい", written once as "Yes, sir.") depend too much on their scene
+_PUNCT = re.compile(r"[\W_]+", re.U)
+
+
+def _norm(text: str) -> str:
+    """Text as memory compares it: width, case, spaces and punctuation don't count."""
+    import unicodedata
+    return _PUNCT.sub("", unicodedata.normalize("NFKC", text or "").casefold())
+
+
+def memory_on(job: Job) -> bool:
+    return bool(getattr(job, "profile", None)) and bool(job.cfg.get("translate.memory", True))
+
+
+def remember(job: Job, pairs: list[tuple[str, str]]) -> int:
+    """Keep (original line, English the user wrote) in the show's memory."""
+    if not memory_on(job):
+        return 0
+    return remember_in(job.profile, pairs, job.src.name, int(job.cfg.get("translate.memory_size", 500)))
+
+
+def remember_in(prof: Profile, pairs: list[tuple[str, str]], episode: str = "", keep: int = 500) -> int:
+    """The memory itself, in the profile: the newest English wins for the same words, and
+    only the last `keep` are kept. Returns how many were added."""
+    mem = [m for m in prof.data.get(MEMORY_KEY) or [] if isinstance(m, dict)]
+    added = 0
+    for source, en in pairs:
+        key, en = _norm(source), str(en).strip()
+        if len(key) < MEMORY_MIN_CHARS or not en:
+            continue
+        mem = [m for m in mem if _norm(m.get("source", "")) != key]
+        mem.append({"source": source.strip(), "en": en, "episode": episode, "at": round(time.time())})
+        added += 1
+    if added:
+        prof.data[MEMORY_KEY] = mem[-max(1, keep):]
+        prof.save()
+    return added
+
+
+def recall(job: Job, lines: list[L.Line]) -> tuple[dict[int, dict], dict[int, dict]]:
+    """Lines the show's memory knows, as (exact, near): line id -> memory entry. Exact: the
+    same words, whose English is used as it is; near: at least MEMORY_NEAR alike, given to
+    the translator as a hint."""
+    if not memory_on(job):
+        return {}, {}
+    keyed = [(_norm(m.get("source", "")), m) for m in job.profile.data.get(MEMORY_KEY) or []
+             if isinstance(m, dict) and m.get("en")]
+    if not keyed:
+        return {}, {}
+    by_key = dict(keyed)
+    exact: dict[int, dict] = {}
+    near: dict[int, dict] = {}
+    for ln in lines:
+        key = _norm(ln.source_text)
+        if ln.kind != L.SPEECH or len(key) < MEMORY_MIN_CHARS:
+            continue
+        if key in by_key:
+            exact[ln.id] = by_key[key]
+            continue
+        best, score = None, MEMORY_NEAR
+        sm = difflib.SequenceMatcher(None, autojunk=False)
+        sm.set_seq2(key)
+        for k, m in keyed:
+            if 2 * min(len(k), len(key)) / (len(k) + len(key)) < score:
+                continue  # (the lengths alone rule it out)
+            sm.set_seq1(k)
+            if sm.real_quick_ratio() >= score and sm.quick_ratio() >= score:
+                r = sm.ratio()
+                if r >= score:
+                    best, score = m, r
+        if best is not None:
+            near[ln.id] = best
+    return exact, near
+
+
+# The draft and the first pass ---------------------------------------------------------------
+def _speech_lead(job: Job) -> str:
+    """The lead run() uses when the film has no English subtitles: the subtitle leads
+    fall back to the speech."""
+    by = lead(job)
+    return "audio" if by in SCRIPT_LEADS else by
+
+
+def _free_with(job: Job, lead_by: str) -> bool:
+    """fit.free_timing as it will be once translation has set the lead it used: the draft
+    runs before that, and its prompts must be run()'s to come from the cache after."""
+    timing = str(job.cfg.get("fit.timing", "auto"))
+    if timing == "auto":
+        return lead_by in (VERBATIM_LEAD, "audio")
+    return timing in ("start", "sync")
+
+
+def _repair_wanted(job: Job) -> bool:
+    """Correct the transcript in context, unless the draft for the review already did."""
+    return bool(job.cfg.get("translate.repair_speech", True)) and not job.get("transcript_repaired")
+
+
+def _speech_batches(lines: list[L.Line], windows: list[int]) -> list[list[L.Line]]:
+    """Scenes to translate, as run() sends them (lines kept in the original left out)."""
+    return [b for b in ([l for l in b if not l.fallback] for b in _batches(lines, windows)) if b]
+
+
 def draft(job: Job, lines: list[L.Line]) -> int:
     """A first English for every line to dub, shown under it on the review screen when the
     film has no English subtitles (else the review shows only the original language). One
     pass, as translation's first: the translation after the review, with its speakers and
-    choices, is the one voiced (its prompts the same where nothing changed, so cached)."""
+    choices, is the one voiced. What recognition heard is corrected in context first, as
+    run() would (else the review showed English of garbled words, flagged "misheard"
+    wrongly), and kept: run() doesn't do it again, and its first pass sends these very
+    prompts where nothing changed, so the model's answers come from the job's cache."""
     prof: Profile = job.profile
     windows = job.get("line_windows") or [0] * len(lines)
     lang = job["subtitles"].get("source_language", "")
     rate = float(job.cfg.get("translate.syllables_per_second", 4.3))
     names = {cid: ch["name"] for cid, ch in prof.characters.items()}
-    batches = _batches(lines, windows)
+    batches = _speech_batches(lines, windows)
     if not batches:
         return 0
-    rate_or_free = None if free_timing(job) else rate
-    ctxs = [_context_block(prof, {l.character for l in b}, lang) for b in batches]
-    prevs = [batches[bi - 1][-4:] if bi else [] for bi in range(len(batches))]
+    lead_by = _speech_lead(job)
+    rate_or_free = None if _free_with(job, lead_by) else rate
+    repair = _repair_wanted(job) and not job["subtitles"].get("english")
     with LLM(job) as llm:
-        replies = llm.chat_many([translate_prompt(b, p, c, rate_or_free, names) for b, p, c in zip(batches, prevs, ctxs)])
+        if repair:
+            repair_transcript(job, llm, lines, lang)
+        exact, near = recall(job, lines)
+        ctxs = [_context_block(prof, {l.character for l in b}, lang, False, _said(b)) for b in batches]
+        prevs = [batches[bi - 1][-4:] if bi else [] for bi in range(len(batches))]
+        replies = llm.chat_many([translate_prompt(b, p, c, rate_or_free, names, lead_by, near)
+                                 for b, p, c in zip(batches, prevs, ctxs)])
+    if repair:
+        job.set("transcript_repaired", True)  # (the caller saves the lines, corrected, with their drafts)
     n = 0
     for b, reply in zip(batches, replies):
         try:
@@ -1265,10 +1432,13 @@ def draft(job: Job, lines: list[L.Line]) -> int:
             if got.get(ln.id, {}).get("en"):
                 ln.en_draft = got[ln.id]["en"]
                 n += 1
-            ln.en_doubt = NO_DRAFT if not ln.en_draft else MISHEARD if got[ln.id].get("misheard") else ""
-    for b in batches:  # a reply that couldn't be read at all
+            ln.en_doubt = NO_DRAFT if not ln.en_draft else MISHEARD if got.get(ln.id, {}).get("misheard") else ""
+    for b in batches:
         for ln in b:
-            if not ln.en_draft:
+            if ln.id in exact:  # the user's own English for these words, in an earlier episode
+                n += 0 if ln.en_draft else 1
+                ln.en_draft, ln.en_doubt = exact[ln.id]["en"], ""
+            elif not ln.en_draft:  # a reply that couldn't be read at all
                 ln.en_doubt = NO_DRAFT
     job.qc["draft_english"] = n
     job.qc["draft_doubts"] = sum(1 for b in batches for ln in b if ln.en_doubt)
@@ -1322,9 +1492,11 @@ def run(job: Job) -> None:
     word_for_word = lead_by == VERBATIM_LEAD
     system = SCRIPT_SYSTEM if script else SYSTEM
 
+    near: dict[int, dict] = {}  # (the show's memory: set once the transcript is final)
+
     def prompt(b, p, c, share):
         return (script_prompt(b, share, p, c, None if free else rate, names, word_for_word) if script
-                else translate_prompt(b, p, c, None if free else rate, names, lead_by))
+                else translate_prompt(b, p, c, None if free else rate, names, lead_by, near))
 
     with LLM(job) as llm:
         from .subtitles.step import load_chosen
@@ -1332,14 +1504,19 @@ def run(job: Job) -> None:
         quoted_songs(job, lines, every)
         lyrics_check(job, llm, lines, every)
         cues = outside_songs(cues, lines)
-        if not cues and job.cfg.get("translate.repair_speech", True):
+        if not cues and _repair_wanted(job):
             repair_transcript(job, llm, lines, lang)
-        batches = [b for b in ([l for l in b if not l.fallback] for b in _batches(lines, windows)) if b]
+        elif not cues and job.get("transcript_repaired"):
+            job.log("the transcript was corrected in context for the review's draft: not again")
+        exact, near = recall(job, lines)
+        if exact or near:
+            job.log(f"translation memory: {len(exact)} lines said before, {len(near)} nearly")
+        batches = _speech_batches(lines, windows)
         shares = script_cues(cues, batches) if script else [[] for _ in batches]
         # Pass 1: every scene at once (the engine batches them); each scene sees
         # the end of the previous scene in the original language as context.
         drafts: dict[int, dict] = {}
-        ctxs = [_context_block(prof, {l.character for l in b}, lang, script) for b in batches]
+        ctxs = [_context_block(prof, {l.character for l in b}, lang, script, _said(b)) for b in batches]
         prevs = [batches[bi - 1][-4:] if bi else [] for bi in range(len(batches))]
         replies = llm.chat_many([prompt(b, p, c, sh) for b, p, c, sh in zip(batches, prevs, ctxs, shares)])
         retry = []
@@ -1405,22 +1582,28 @@ def run(job: Job) -> None:
         reviewed = [b for b in ([l for l in b if not (script and l.en_from == "script")] for b in batches) if b]
         if reflect and reviewed:
             review_system = (SCRIPT_SYSTEM_FREE if script else SYSTEM_FREE) if free else system
-            ctxs = [_context_block(prof, {l.character for l in b}, lang, script) for b in reviewed]
+            ctxs = [_context_block(prof, {l.character for l in b}, lang, script, _said(b)) for b in reviewed]
             notes_replies = llm.chat_many([reflect_prompt(b, c, None if free else rate, names, drafts,
                                                           review_system)
                                            for b, c in zip(reviewed, ctxs)])
             job.status("reviewed the draft", progress=0.75)
-            rewrite_convs = []
+            rewrites, flagged, judged = [], 0, 0
             for b, c, nr in zip(reviewed, ctxs, notes_replies):
                 try:
                     notes = {int(n["id"]): str(n.get("note", "ok")) for n in parse_json(nr).get("notes", [])}
-                except Exception:
-                    notes = {}
-                rewrite_convs.append(rewrite_prompt(b, c, None if free else rate, names, drafts, notes,
-                                                    review_system))
-            for b, reply in zip(reviewed, llm.chat_many(rewrite_convs)):
+                    todo = {ln.id for ln in b if not note_ok(notes.get(ln.id, "ok"))}
+                except Exception:  # no notes to go by: the whole scene is looked at again
+                    notes, todo = {}, None
+                judged += len(b)
+                flagged += len(b) if todo is None else len(todo)
+                if todo is None or todo:
+                    rewrites.append((b, todo, rewrite_prompt(b, c, None if free else rate, names, drafts, notes,
+                                                             review_system, todo)))
+            job.qc["rewritten_lines"] = {"flagged": flagged, "reviewed": judged}
+            job.log(f"the review of the draft noted problems in {flagged} of {judged} lines: only those are rewritten")
+            for (b, todo, _), reply in zip(rewrites, llm.chat_many([r for _, _, r in rewrites]) if rewrites else []):
                 try:
-                    for k, v in _collect(reply, {l.id for l in b}).items():
+                    for k, v in _collect(reply, {l.id for l in b} if todo is None else todo).items():
                         if v["en"]:
                             final[k] = v
                 except Exception as exc:
@@ -1437,14 +1620,27 @@ def run(job: Job) -> None:
                 ln.check_note = f"{ln.check_note}; {MISHEARD}" if ln.check_note else MISHEARD
         # English the user wrote on the review page wins over any translation.
         from .review import load_decisions, user_english
-        for k, text in user_english(load_decisions(job.work)).items():
+        for k, text in user_english(load_decisions(job.work)).items():  # (the review's own English)
             if k in by_id:
                 ln = by_id[k]
                 ln.en, ln.en_short, ln.en_from, ln.fallback = text, "", "user", ""
                 if ln.kind != L.SPEECH:
                     ln.kind, ln.kept_why, ln.decided = L.SPEECH, "", "dub"
+        # Then English the user wrote for these same words in an earlier episode.
+        used = 0
+        for k, m in exact.items():
+            ln = by_id.get(k)
+            if ln is not None and ln.kind == L.SPEECH and not ln.fallback and ln.en_from != "user":
+                ln.en, ln.en_short, ln.en_from = m["en"], "", "memory"
+                used += 1
+        if used:
+            job.qc["translation_memory"] = {"used": used, "hints": len(near)}
+            job.log(f"{used} lines take the English you wrote for the same words in an earlier episode")
+        mine = user_english(load_decisions(job.work))
+        if mine:
+            remember(job, [(by_id[k].source_text, t) for k, t in mine.items() if k in by_id])
         for ln in lines:  # "Woof woof": a bark recognition wrote as words
-            if ln.kind == L.SPEECH and ln.en and ln.en_from != "user" and is_animal_sound(ln.en, "en"):
+            if ln.kind == L.SPEECH and ln.en and ln.en_from not in OWN and is_animal_sound(ln.en, "en"):
                 ln.kind, ln.kept_why, ln.en, ln.en_short = L.WORDLESS, ANIMAL_SOUND, "", ""
                 ln.check_note = "an animal sound: the original kept"
                 job.log(f"line {ln.id} ({ln.source_text[:20]}): an animal sound, kept")

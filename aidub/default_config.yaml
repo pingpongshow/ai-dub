@@ -35,7 +35,12 @@ stages:
   bwe:         { worker: bwe-flashsr, enabled: true, mode: auto }   # auto: only when the original is brighter
   voicedesign: { worker: voicedesign, model: Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign }
   house_speak: { worker: voicedesign, model: Qwen/Qwen3-TTS-12Hz-1.7B-Base }   # speaks house voices (voice.house.speaker: qwen)
-  house_drama3: { worker: tts-drama3, model: fishaudio/drama-3, offload_layers: 22, processes: 1 }   # speaks house voices (voice.house.speaker: drama3); offload_layers: layers whose experts stay in RAM on a card under 46 GB
+  house_drama3: { worker: tts-drama3, model: fishaudio/drama-3, offload_layers: 22, processes: 1,
+                  fast_offload: true, expert_cache_gb: 3, stats_every: 20 }
+                  # speaks house voices (voice.house.speaker: drama3); offload_layers: layers whose experts stay in RAM on a card
+                  # under 46 GB; fast_offload: each step's experts copied straight from pinned RAM into fixed GPU slots, beside
+                  # the computation, with the last expert_cache_gb of experts kept on the GPU (false: the old copy);
+                  # stats_every: lines between logs of copy vs compute time
 
 # An OpenAI-compatible endpoint can stand in for the built-in translation
 # worker (for example a local llama.cpp or Ollama server). Local only.
@@ -70,6 +75,9 @@ ingest:
   scene_min_pause_s: 1.5    # a pause in speech this long also splits scenes
   song_chapters: [opening, op, intro, ending, ed, outro, preview, insert song, song, credits]  # kept in the original
 
+scenes:
+  parallel_shots: true      # find shot changes (a CPU decode of the picture) beside separation instead of after it
+
 subtitles:
   require: true            # no English subtitle fit to be the script: wait for you per file (choose another subtitle, search, or allow the speech)
   prefer: guided           # guided (the same-language subtitle translated, with the English as a guide; needs both; with one, the English) or english (word for word)
@@ -94,6 +102,9 @@ translate:
   script_track: { content: 0.8, agree: 0.75 }  # what the track must score to be the script (total: subtitles.min_score);
                                                 # 0.1 easier when the show's last episodes' tracks were trusted
   syllables_per_second: 4.3 # voice model's measured pace (plus ~0.25 s per line), used to size lines
+  memory: true              # English you write on the review or check page is kept per show: the same words in a later
+                            # episode get it, nearly the same words get it as a hint to the translator
+  memory_size: 500          # newest entries kept per show
 
 verify:
   enabled: true             # keep a small preview of each finished dub to check before its original is deleted
@@ -229,6 +240,9 @@ deliver:
   track_title: "English (AI dub)"
   add_subtitle_tracks: true
   owner: { uid: 99, gid: 100 }
+
+storage:
+  compact_audio: true       # a job waiting for you keeps its audio (source, dialogue) as 16-bit, about half the space
 
 cleanup:
   keep_failed_work: true

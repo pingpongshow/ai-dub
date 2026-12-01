@@ -193,6 +193,10 @@ def llm_ops():
                 ids = re.findall(r'"id":\s*(\d+)', user)
                 outs.append(json.dumps({"lines": [{"id": int(i), "sung": False} for i in ids]}))
                 continue
+            if os.environ.get("FAKE_LLM_REPAIR") and '"text": "<line>"' in user:  # transcript repair: a word mended
+                rows = re.findall(r'"id":\s*(\d+),\s*"text":\s*"([^"]*)"', user)
+                outs.append(json.dumps({"lines": [{"id": int(i), "text": t + "よ"} for i, t in rows]}))
+                continue
             if '"notes"' in user:
                 outs.append(json.dumps({"notes": []}))
                 continue
