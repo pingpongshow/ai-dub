@@ -685,7 +685,8 @@ MISHEARD_NOTE = ('Add "misheard": true to a line whose source text makes no sens
                  'or words that fit nothing around them): speech recognition likely misheard it. Leave it out otherwise.')
 MISHEARD = "the original words may be misheard: listen to check"
 NO_DRAFT = "no English came back for this line"
-OWN = ("user", "memory")  # English the user wrote (here, or for the same words in an earlier episode): kept whole
+OWN = ("user", "memory", "kept")  # English the user wrote (here, or for the same words in an earlier episode),
+                                  # or a redub's unchanged line as the dub before had it: kept whole
 
 
 MEMORY_NOTE = ("memory_hint is how the show's owner wrote the English for a very similar line in another "
@@ -1449,6 +1450,9 @@ def draft(job: Job, lines: list[L.Line]) -> int:
 def run(job: Job) -> None:
     prof: Profile = job.profile
     lines = L.load(job.path("lines.json"))
+    from .review import kept_from_last_dub
+    kept_ids = kept_from_last_dub(job)
+    kept_dub = {ln.id: (ln.en, ln.en_short, ln.en_from) for ln in lines if ln.id in kept_ids and ln.en}
     windows = job.get("line_windows") or [0] * len(lines)
     lang = job["subtitles"].get("source_language", "")
     rate = float(job.cfg.get("translate.syllables_per_second", 4.3))
@@ -1633,6 +1637,10 @@ def run(job: Job) -> None:
             if ln is not None and ln.kind == L.SPEECH and not ln.fallback and ln.en_from != "user":
                 ln.en, ln.en_short, ln.en_from = m["en"], "", "memory"
                 used += 1
+        # A redub's lines nothing changed keep the English they were voiced with (their takes too).
+        for ln in lines:
+            if ln.id in kept_dub:
+                ln.en, ln.en_short, ln.en_from = kept_dub[ln.id]
         if used:
             job.qc["translation_memory"] = {"used": used, "hints": len(near)}
             job.log(f"{used} lines take the English you wrote for the same words in an earlier episode")

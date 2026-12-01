@@ -1343,7 +1343,8 @@ def run_condense(job: Job) -> None:
             convs = []
             for i in range(0, len(items), 30):
                 part = items[i:i + 30]
-                ctx = T._context_block(prof, {by_id[it["id"]].character for it in part}, lang, script)
+                ctx = T._context_block(prof, {by_id[it["id"]].character for it in part}, lang, script,
+                                       text=T._said([by_id[it["id"]] for it in part]))
                 convs.append(T.condense_prompt(part, ctx, T.system_for(job)))
             short: dict[int, dict] = {}
             for reply in llm.chat_many(convs, max_tokens=2048):
@@ -1369,7 +1370,8 @@ def run_condense(job: Job) -> None:
             ok: dict[int, set] = {}
             for i in range(0, len(checks), 30):
                 part = checks[i:i + 30]
-                ctx = T._context_block(prof, {by_id[c["id"]].character for c in part}, lang, script)
+                ctx = T._context_block(prof, {by_id[c["id"]].character for c in part}, lang, script,
+                                       text=T._said([by_id[c["id"]] for c in part]))
                 try:
                     reply = llm.chat_many([T.meaning_check_prompt(part, ctx, T.system_for(job))], max_tokens=1024)[0]
                     for it in T.parse_json(reply).get("lines", []):

@@ -891,6 +891,9 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
             ch = {**ch, "character": mine["character"]}
         if ch.get("en"):
             ln.en, ln.en_short, ln.en_from = str(ch["en"]).strip(), "", "user"
+            if prof and ln.source_text:  # (used in later episodes only with translate.memory on)
+                from .translate import remember_in
+                remember_in(prof, [(ln.source_text, ln.en)], live.name)  # the show remembers it for later episodes
         if prof:
             choose_voice(prof, ln, ch)
             if ch.get("other_voice"):
