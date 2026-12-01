@@ -102,7 +102,9 @@ def speaker_ops():
         for spk in a["speakers"]:
             fs = [dominant_freq(x[int(s * 16000): int(e * 16000)], 16000) for s, e in spk["segments"]]
             f = float(np.median(fs)) if fs else 0
-            out[spk["speaker"]] = {"gender": "female" if f >= 240 else "male", "age": "adult"}
+            out[spk["speaker"]] = {"gender": "female" if f >= 240 else "male", "age": "adult",
+                                   "gender_p": {"female": 0.9 if f >= 240 else 0.1, "male": 0.1 if f >= 240 else 0.9,
+                                                "child": 0.0}}
         return {"speakers": out, "model": "fake"}
 
     def text_similarity(a):

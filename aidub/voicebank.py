@@ -23,6 +23,9 @@ PITCH_SHORT_S = 0.8     # shorter lines are too short for the voice and gender c
 PITCH_OFF_ST = 9.0      # ... so one this far from its character's usual pitch ...
 PITCH_FIT_ST = 3.0      # ... goes to a character of the other gender this close to it ...
 PITCH_NEAR_S = 180.0    # ... heard within this long of the line
+CHARACTER_MIN_S = 2.0   # a speaker with no dubbed line and no more speech than this gets no character
+GENDER_MARGIN = 0.25    # a character's gender vote (-1 woman .. +1 man) must clear this, or it is unknown ("")
+GENDER_PITCH_WEIGHT = 0.5  # the share of that vote given to the character's median pitch
 
 
 def _bleed_db(dlg: np.ndarray, mne: np.ndarray) -> float:
@@ -177,6 +180,12 @@ def link_characters(job: Job, prof: Profile, lines: list[L.Line], voices: dict[i
     for ln in lines:
         if ln.speaker and ln.id in voices and ln.kind == L.SPEECH:
             prints[ln.speaker].append(voices[ln.id]["emb"])
+    # Only speakers with something to dub, or enough speech to be someone, become characters:
+    # one Korean film got 98, most of them a second of a crowd or an echo. The rest stay
+    # unlinked (a line of theirs dubbed on the review is voiced from its own clip).
+    dubbed = {ln.speaker for ln in lines if ln.speaker and (ln.kind == L.SPEECH or ln.decided == "dub")}
+    least = float(job.cfg.get("voicebank.character_min_s", CHARACTER_MIN_S))
+    unlinked = 0
     for s, info in sorted(spk.items(), key=lambda kv: -kv[1].get("seconds", 0)):
         hint = names[s].most_common(1)[0][0] if names[s] else ""
         cid = prof.by_name(hint) if hint else None
@@ -197,6 +206,9 @@ def link_characters(job: Job, prof: Profile, lines: list[L.Line], voices: dict[i
             if cid and hint and prof.characters[cid]["name"].startswith("Character "):
                 prof.rename(cid, hint)
         if cid is None:
+            if s not in dubbed and float(info.get("seconds", 0)) <= least:
+                unlinked += 1
+                continue
             cid = prof.new_character(hint)
         ch = prof.characters[cid]
         prof.update_embedding(cid, info.get("embedding", []), float(info.get("seconds", 0)))
@@ -225,6 +237,8 @@ def link_characters(job: Job, prof: Profile, lines: list[L.Line], voices: dict[i
                 prof.update_embedding(oid, emb, float(sum(l.duration for l in mine)))
             for ln in mine:
                 ln.character = oid
+    if unlinked and hasattr(job, "qc"):
+        job.qc["speakers_without_character"] = unlinked
     for ln in lines:
         if not ln.character:
             ln.character = mapping.get(ln.speaker, "")
@@ -234,6 +248,70 @@ def link_characters(job: Job, prof: Profile, lines: list[L.Line], voices: dict[i
             # own split second of audio. The voice check in assign_voices still applies.
             ln.character = prof.by_name(ln.name_hint) or ""
     return mapping
+
+
+def _voice_score(v: dict) -> float | None:
+    """One line's gender estimate, -1 (a woman) .. +1 (a man): the model's probabilities when
+    it gives them, else half a vote for the gender it named."""
+    gp = v.get("gender_p") or {}
+    f, m = float(gp.get("female", 0.0)), float(gp.get("male", 0.0))
+    if f + m > 0:
+        return (m - f) / (f + m)
+    return {"male": 0.5, "female": -0.5}.get(v.get("gender", ""))
+
+
+def _pitch_score(st: float) -> float:
+    """-1 (clearly a woman's pitch, 200 Hz and up) .. +1 (clearly a man's, 165 Hz and down)."""
+    mid = (house.MALE_BELOW_ST + house.FEMALE_ABOVE_ST) / 2
+    half = (house.FEMALE_ABOVE_ST - house.MALE_BELOW_ST) / 2
+    return float(np.clip((mid - st) / half, -1.0, 1.0))
+
+
+def vote_genders(job: Job, prof: Profile, lines: list[L.Line], voices: dict[int, dict]) -> dict[str, str]:
+    """Each character's gender from all of their lines, not the first guess heard: the
+    gender model's estimate on every line long enough to judge, weighted by its length,
+    with their median pitch, added up over the episodes (`gender_votes`). Decided only
+    by a clear margin; otherwise unknown (""), which rules nothing out. The diarizer's
+    guess for a speaker came from four clips, ties going to "female", and was then kept
+    for good: "Character 8 is a man" had been voiced as a woman. A gender you set (a
+    character marked `gender_by_user`) is never changed. Returns the characters changed."""
+    weight = float(job.cfg.get("voicebank.gender_pitch_weight", GENDER_PITCH_WEIGHT))
+    margin = float(job.cfg.get("voicebank.gender_margin", GENDER_MARGIN))
+    p = Pitch.load(job)
+    by_char: dict[str, list[L.Line]] = defaultdict(list)
+    for ln in lines:
+        if ln.kind == L.SPEECH and ln.character in prof.characters:
+            by_char[ln.character].append(ln)
+    episode = getattr(getattr(job, "src", None), "name", "") or "?"
+    changed = {}
+    for cid, mine in by_char.items():
+        ch = prof.characters[cid]
+        if ch.get("gender_by_user"):
+            continue
+        num = den = 0.0
+        for ln in mine:
+            sc = _voice_score(voices.get(ln.id) or {})
+            if sc is not None:
+                num, den = num + sc * ln.duration, den + ln.duration
+        voice = num / den if den else None
+        st = np.concatenate([p.voiced_st(ln.start, ln.end) for ln in mine]) if p is not None else np.zeros(0)
+        pitch = _pitch_score(float(np.median(st))) if st.size >= 50 else None
+        if voice is None and pitch is None:
+            continue
+        score = voice if pitch is None else pitch if voice is None else (1 - weight) * voice + weight * pitch
+        votes = ch.setdefault("gender_votes", {})
+        votes[episode] = [round(score, 3), round(sum(ln.duration for ln in mine), 1)]
+        total = sum(w for _, w in votes.values())
+        mean = sum(v * w for v, w in votes.values()) / total if total else 0.0
+        g = "male" if mean >= margin else "female" if mean <= -margin else ""
+        if g != ch.get("gender", ""):
+            changed[cid] = g
+            job.log(f"{ch.get('name', cid)}: {g or 'gender unknown'} (was {ch.get('gender') or 'unknown'}; "
+                    f"vote {mean:+.2f} over {total:.0f} s)")
+            if g and ch.get("gender") and ch.get("house"):
+                house.recast(prof, cid)  # its house voice was made for the other gender
+            ch["gender"] = g
+    return changed
 
 
 def update_refs(job: Job, prof: Profile, mapping: dict[str, str], lines: list[L.Line] | None = None,
@@ -586,6 +664,7 @@ def run(job: Job) -> None:
     identity.relink(job, lines)
     voices = line_voices(job, lines)
     mapping = link_characters(job, prof, lines, voices)
+    job.qc["genders_changed"] = len(vote_genders(job, prof, lines, voices))
     update_refs(job, prof, mapping, lines, voices)
     move_by_pitch(job, prof, lines)
     assign_voices(job, prof, lines, voices)

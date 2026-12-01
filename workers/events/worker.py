@@ -53,7 +53,10 @@ def tag(args):
             p = Path(tmp) / f"{i:05d}.wav"
             sf.write(str(p), clip if len(clip) >= 1600 else audio[int(a * 16000): int(a * 16000) + 1600], 16000)
             paths.append(str(p))
-        res = state["model"].generate(input=paths, cache={}, language="auto", use_itn=True, batch_size=32,
+        # The film's language when the caller knows it (ja, ko, zh, yue, en): guessed per
+        # turn, short turns went astray and their transcripts with them.
+        res = state["model"].generate(input=paths, cache={}, language=args.get("language") or "auto",
+                                      use_itn=True, batch_size=32,
                                       ban_emo_unk=False)
     for r in res:
         tags = TAG.findall(r.get("text", ""))
