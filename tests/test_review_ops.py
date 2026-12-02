@@ -181,6 +181,12 @@ def test_run_again_from_a_step(client, cfg, media_root):
     svc.run_one(svc.store.next_queued())
     j = svc.store.get(jid)
     assert j["status"] == J.DONE and j["record"]["verify"] == "pending", j["message"]
+    # From 'Deliver' (to deliver the subtitles again): the mix was cleaned away, so from the mix.
+    assert c.post(f"/api/jobs/{jid}/rerun", json={"from": "deliver"}).status_code == 200
+    assert "Mix" in svc.store.get(jid)["message"]
+    svc.run_one(svc.store.next_queued())
+    j = svc.store.get(jid)
+    assert j["status"] == J.DONE and j["record"]["verify"] == "pending", j["message"]
     # From the English script: back to the lines as they reached the review.
     assert c.post(f"/api/jobs/{jid}/rerun", json={"from": "translate"}).status_code == 200
     state = json.loads((cfg.work / f"job-{jid}" / "state.json").read_text())

@@ -218,6 +218,11 @@ class Service:
             if rec.get("verify") != "pending":
                 raise ValueError("this dub's working files are gone: add the episode again")
             verify.put_back(self.store, jid)
+        # The mix is cleaned away with a finished dub's working files (and by the clean-up below):
+        # a step after it (delivering the subtitles again) starts from the mix. From 'Deliver'
+        # alone it failed, with the original already put back (The Old Woman with the Knife).
+        if "mix" in STEP_NAMES and STEP_NAMES.index(step) > STEP_NAMES.index("mix"):
+            step = "mix"
         i = STEP_NAMES.index(step)
         if i == 0:
             keep = {"job.log"}
