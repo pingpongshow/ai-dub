@@ -92,8 +92,9 @@ def subtitle_tracks(job: Job, lines: list[L.Line]) -> list[dict]:
                         "format": fmt, "source": cand["label"]})
             continue
         if lang == "en":
-            cues = [Cue(l.start, l.end, l.en, raw=l.en) for l in lines if l.kind == L.SPEECH and l.en]
+            cues = [Cue(*as_dubbed(l), l.en, raw=l.en) for l in lines if l.kind == L.SPEECH and l.en]
             cues += [Cue(l.start, l.end, l.source_text, raw=l.source_text) for l in lines if l.kind == L.ENGLISH]
+            cues = _no_overlap(sorted(cues, key=lambda c: c.start))
             title = "English (AI translation)"
         else:
             cues = [Cue(l.start, l.end, l.source_text, raw=l.source_text) for l in lines
@@ -105,6 +106,30 @@ def subtitle_tracks(job: Job, lines: list[L.Line]) -> list[dict]:
         p = write_srt(cues, job.path("deliver", f"sub_{lang}.srt"))
         out.append({"language": lang, "path": str(p), "title": title, "format": "srt", "source": "AI"})
     return out
+
+
+SUB_GAP_S = 0.05   # between one English subtitle and the next
+SUB_MIN_S = 0.8    # ... but a subtitle stays up at least this long
+
+
+def as_dubbed(ln: L.Line) -> tuple[float, float]:
+    """When the English is heard: where its take was placed, for as long as it plays. The
+    original line's times were used, and in The Old Woman with the Knife 106 lines' English
+    went on more than 0.7 s after their subtitle had gone (up to 3.7 s)."""
+    fit = ln.fit or {}
+    at, length = fit.get("placed"), fit.get("final")
+    if at is None or not length:
+        return ln.start, ln.end
+    return round(float(at), 3), round(float(at) + float(length), 3)
+
+
+def _no_overlap(cues: list[Cue]) -> list[Cue]:
+    """A take that runs on ends its subtitle as the next line starts (players stack overlapping
+    subtitles); it still stays up long enough to read."""
+    for a, b in zip(cues, cues[1:]):
+        if a.end > b.start - SUB_GAP_S:
+            a.end = max(min(a.end, b.start - SUB_GAP_S), min(a.end, a.start + SUB_MIN_S))
+    return cues
 
 
 def _shift_ass(path: Path, offset: float, scale: float) -> None:

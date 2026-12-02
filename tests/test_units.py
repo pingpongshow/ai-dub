@@ -2503,3 +2503,17 @@ def test_chunks_heard_as_another_language_are_heard_again_in_the_films():
     # A film in two languages is left as heard.
     out = [seg("ko")] * 5 + [seg("zh")] * 5
     assert recognize.again_in_main(J(), W(), batch, out, "ko", Counter(s["language"] for s in out)) == 0
+
+
+def test_english_subtitles_follow_the_dubbed_takes():
+    # The original line's times were used: the English voice ran on after its subtitle had gone.
+    from aidub import deliver as D, lines as L
+    from aidub.subtitles.model import Cue
+    a = L.Line(id=1, start=10.0, end=11.0, kind=L.SPEECH, en="Three thousand, but...",
+               fit={"placed": 10.2, "final": 2.4})
+    b = L.Line(id=2, start=13.0, end=14.0, kind=L.SPEECH, en="Look at this.")
+    assert D.as_dubbed(a) == (10.2, 12.6)
+    assert D.as_dubbed(b) == (13.0, 14.0)          # no take placed: the line's own times
+    cues = D._no_overlap([Cue(10.0, 12.6, "x"), Cue(12.0, 13.0, "y"), Cue(12.3, 14.0, "z")])
+    assert cues[0].end == 11.95                    # ends as the next one starts
+    assert cues[1].end == 12.8                     # but stays up long enough to read
