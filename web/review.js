@@ -811,8 +811,9 @@ function rvSubRows() {
     const draft = !c.cue && !RV.data.redub && ln && ln.draft && ln.kind === "speech"
       ? `<span class="draft ${ln.doubt ? "doubt" : ""}" title="A first translation; the dub's is made after the review, with your changes">${esc(ln.draft)}${ln.doubt ? ` <b>⚠ ${esc(ln.doubt)}</b>` : ""}</span>`
       : !c.cue && !RV.data.redub && ln && ln.doubt && ln.kind === "speech" ? `<span class="draft doubt"><b>⚠ ${esc(ln.doubt)}</b></span>` : "";
-    // Lines to fix right here: dubbed ones, and those left in the original with words (songs only in Details).
-    const fixable = RV.data.redub ? linesIn(c.start, c.end).filter((l) => l.kind === "speech" || (rvKeptWords(l) && l.kind !== "song")) : [];
+    // Lines to fix right here: dubbed ones, and those left in the original with words (a song's too:
+    // Son of Godzilla's "400..." at 19:18 was kept as a song and couldn't be dubbed from the list).
+    const fixable = RV.data.redub ? linesIn(c.start, c.end).filter((l) => l.kind === "speech" || rvKeptWords(l)) : [];
     const change = ed && d.redo_lines ? fixable.filter((l) => !rvLineLocked(l)).map((l) => rvEnglishHere(l)).join("") : "";
     const why = ln ? `<span class="why"><button class="who" data-line="${ln.id}" title="${RV.data.editable ? "Change whose voice says this line" : "Speakers can't be changed right now"}"><span class="vdot" style="background:${rvColor(who)}"></span>${esc(whoLabel(who))}${RV.data.editable ? ` <span class="faint">▾</span>` : ""}</button>
       ${ln.kept_why && (ln.kind === "song" || ln.kept_why === RV_REMOVED) ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
@@ -820,9 +821,42 @@ function rvSubRows() {
       ${ln.fallback && ln.kind === "speech" ? `<span style="color:var(--bad)" title="${esc(ln.fallback)}">· left in ${esc(rvLangName())} in the dub</span>` : ""}</span>` : "";
     return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : ""} ${ln && RV.multi && RV.multi.has(ln.id) ? "multi" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
       <span class="t">${fmtT(c.start, false)}${shut ? `<span class="lk" title="Reviewed: locked">🔒</span>` : ""}</span><div class="x">${text}${draft}${dubSays}${change}${why}</div>
-      ${c.cue && ed ? `<button class="chip ${cls}" data-cycle="${esc(c.key)}" title="Click: keep original / dub / Ai Dub decides">${esc(label)}</button>`
+      ${c.cue && ed && RV.data.redub ? rvAfterChip(c)
+        : c.cue && ed ? `<button class="chip ${cls}" data-cycle="${esc(c.key)}" title="Click: keep original / dub / Ai Dub decides">${esc(label)}</button>`
         : `<span class="chip ${cls}">${esc(label)}</span>`}</div>`;
   }).join("");
+}
+// After the dub, a subtitle's chip acts on the finished dub through the Redo list: a dubbed line
+// is taken out (the original plays), a kept one is dubbed with the subtitle's English. Before,
+// it cycled the pre-dub choice, which a finished dub never reads: clicking it did nothing.
+function rvAfterLines(c) {
+  return linesIn(c.start, c.end).filter((l) => (l.kind === "speech" || rvKeptWords(l)) && !rvLineLocked(l));
+}
+function rvAfterChip(c) {
+  const ls = rvAfterLines(c), k = esc(c.key);
+  if (!ls.length || !RV.data.redo_lines) return `<span class="chip plain">${ls.length ? "Dubbed" : "Kept"}</span>`;
+  if (ls.some((l) => RV.redo[l.id])) {
+    const out = ls.every((l) => RV.redo[l.id] && RV.redo[l.id].remove);
+    return `<button class="chip mine" data-after="${k}" title="Click to undo">${out ? "✕ Taken out on Redo" : "↻ Dubbed on Redo"}</button>`;
+  }
+  if (ls.some((l) => l.kind === "speech" && l.outcome !== "removed")) {
+    return `<button class="chip dub" data-after="${k}" title="Click to take this line out of the dub: the original plays here">Dubbed · ✕ don't dub</button>`;
+  }
+  return `<button class="chip keep" data-after="${k}" title="Click to dub this line with the subtitle's English">Kept · ↻ dub it</button>`;
+}
+function rvAfterClick(key) {
+  const c = RV.data.cues.find((x) => x.key === key);
+  if (!c) return;
+  const ls = rvAfterLines(c);
+  if (ls.some((l) => RV.redo[l.id])) ls.forEach((l) => delete RV.redo[l.id]);
+  else if (ls.some((l) => l.kind === "speech" && l.outcome !== "removed")) {
+    ls.filter((l) => l.kind === "speech").forEach((l) => (RV.redo[l.id] = { remove: true }));
+    toast("It's taken out when you press “↻ Redo” at the top: the original plays there");
+  } else {
+    ls.forEach((l, i) => (RV.redo[l.id] = { en: (ls.length === 1 || i === 0 ? c.text : "") || l.en || "", typed: true }));
+    toast("It's dubbed with the subtitle's English when you press “↻ Redo” at the top");
+  }
+  rvRedoButton(); rvList(); rvInspector(); rvDraw();
 }
 // Changing what a dubbed line says, right in the list: the English to voice, then Redo voices it.
 // The film's own language by name ("Korean"), for the subtitle switch.
@@ -958,6 +992,7 @@ function rvListWire() {
     if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); box.querySelector(`[data-ledit-ok="${t.dataset.leditText}"]`).click(); }
     if (ev.key === "Escape") cancelEdit();
   }));
+  box.querySelectorAll("[data-after]").forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); rvAfterClick(b.dataset.after); }));
   box.querySelectorAll("[data-cycle]").forEach((b) => (b.onclick = () => {
     const k = b.dataset.cycle, now = RV.dec.cues[k], q = RV.data.cues.find((c) => c.key === k);
     if (q && rvGuard(q.start, q.end)) return;
