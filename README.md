@@ -266,7 +266,7 @@ Then press **Start dubbing**. Openings and endings marked here can apply to
 every episode of the show.
 
 Keys: Space play/pause · ←/→ seek 1 s (Shift: 5 s) · K keep · D dub · S song
-· N/P next/previous flag · I/O song start/end · V reviewed to here · Z zoom ·
+· N/P next/previous flag · I/O song start/end · C reviewed part starts here · V reviewed to here · Z zoom ·
 Delete removes a region.
 
 **Marking parts reviewed.** As you work through a title, press **✓ Reviewed to
@@ -275,7 +275,8 @@ reviewed part, if later) to the playhead, is marked reviewed; the part ends afte
 the line that's playing, not in the middle of it. Jump ahead (more than 15 s)
 and the next part starts where you landed, so you can mark several parts with
 gaps between them and the skipped stretches stay open. The button shows the
-part it would mark. **⇤ Start here** (Shift+V) sets the start yourself. A
+part it would mark. To mark a part exactly, press **C** (⇤ Start here) at its
+beginning and **V** at its end; press C again at the same spot to clear it. A
 reviewed part shows as a green band on the timeline, and it is locked:
 
 - nothing in it can be changed (songs, subtitles, speakers, English), and its

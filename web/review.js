@@ -257,7 +257,7 @@ function rvLockStart() {
   const t = rvNow();
   RV.lockFrom = RV.lockFrom != null && Math.abs(RV.lockFrom - t) < 0.2 ? null : t;
   toast(RV.lockFrom == null ? "Start cleared: the reviewed part starts where you started watching"
-    : `The next reviewed part starts at ${fmtT(t, false)}. Play to its end, then “Reviewed to here” (V).`);
+    : `The next reviewed part starts at ${fmtT(t, false)}. Play to its end, then press V to mark the end.`);
   rvLockButton(); rvDraw();
 }
 async function rvUnlock(lock) {
@@ -452,8 +452,8 @@ function rvShell() {
         <div class="seg" id="rvZoom"><button data-v="all">Whole episode</button><button data-v="240">4 min</button><button data-v="30">30 s</button></div>
         <span class="grow" style="flex:1"></span>
         ${nLook ? `<span class="chip look" id="rvFlagPos">${RV.vf ? `To check ${nLook}` : `Needs a look ${nLook}`}</span><button id="rvPrev">‹ Prev</button><button id="rvNext">Next ›</button>` : ""}
-        ${d.editable ? `<button class="sm ghost" id="rvLockFrom" title="Start the next reviewed part here instead of where you started watching (Shift+V)">⇤ Start here</button>
-          <button id="rvLock" title="Mark what you watched, from where you started (or the last reviewed part) to here, as reviewed: locked against changes, and kept as it is in a redub. Skip ahead and it starts a new part, leaving the skipped stretch open (V)">✓ Reviewed to here</button>` : ""}
+        ${d.editable ? `<button class="sm ghost" id="rvLockFrom" title="Mark the start of the next reviewed part here, instead of where you started watching; press again here to clear it (C)">⇤ Start here (C)</button>
+          <button id="rvLock" title="Mark what you watched, from where you started (or the last reviewed part) to here, as reviewed: locked against changes, and kept as it is in a redub. Skip ahead and it starts a new part, leaving the skipped stretch open. C marks the start yourself (V)">✓ Reviewed to here</button>` : ""}
         ${d.editable ? `<button id="rvMarkCancel" hidden>Cancel</button><button class="primary" id="rvMark" title="Press at the song's start, play or seek to its end, press again (keys I and O)">♪ Mark a song</button>` : ""}
       </div>
       <div class="rv-lanes">
@@ -2087,6 +2087,7 @@ document.addEventListener("keydown", (ev) => {
   } else if ((k === "a" || k === "A") && RV.vf) rvAB(RV.m >= 0 ? RV.m : rvMoments(RV.vgroup)[0]);
   else if (k === "n" || k === "N") rvStepFlag(1);
   else if (k === "p" || k === "P") rvStepFlag(-1);
+  else if ((k === "c" || k === "C") && ed) rvLockStart();
   else if ((k === "v" || k === "V") && ed) { if (ev.shiftKey) rvLockStart(); else rvLockHere(); }
   else if (k === "z" || k === "Z") {
     const span = RV.view[1] - RV.view[0], d = RV.data.duration;
