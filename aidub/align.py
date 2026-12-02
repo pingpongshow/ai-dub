@@ -1014,9 +1014,20 @@ def classify(job: Job, lines: list[L.Line]) -> None:
             ln.kind = L.CROWD     # several people at once: one dubbed voice can't stand in for them
         elif ln.heard_chars == 0 and ln.kind == L.SPEECH:
             ln.kind = L.WORDLESS   # nothing spoken here (a sigh or breathing under a subtitle): keep the original
-        elif is_interjection(ln.source_text, lang) or (set(tags) & WORDLESS_EVENTS and
-                                                       not says_words(ln.source_text, lang, ln.duration)):
+        elif ((is_interjection(ln.source_text, lang) or (set(tags) & WORDLESS_EVENTS and
+                                                         not says_words(ln.source_text, lang, ln.duration)))
+              and not subtitle_says_more(ln)):
             ln.kind = L.WORDLESS  # a laugh tagged over real words (그냥 진짜, 3 characters) is still speech
+
+
+SUBTITLE_WORDS = 3  # a subtitle of this many words over what was heard as a sound is a line
+
+
+def subtitle_says_more(ln: L.Line) -> bool:
+    """Recognition heard a sound (いい, ねえ), but the line's English subtitle is a sentence:
+    "What does that mean?" (Midnight Diner 2, 4:20) was kept in Japanese. "Huh?" or "Uh..."
+    over a sound stays a sound."""
+    return len(re.findall(r"[A-Za-z']+", ln.english_ref or "")) >= SUBTITLE_WORDS
 
 
 TITLE_WHYS = ("opening or end credits", "heard as singing", "lyric subtitle")

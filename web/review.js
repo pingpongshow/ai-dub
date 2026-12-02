@@ -373,14 +373,16 @@ async function pageReview(id, lineId) {
 
 function rvShell() {
   const d = RV.data, base = `/api/jobs/${RV.id}/review/media/`;
-  const nLook = d.flags.length;
+  // On a finished dub's check the count is of what's on the "To check" list and not yet ticked
+  // (it showed the analysis flags: "7 to check" over a list of 71).
+  const nLook = RV.vf ? rvMoments("check").filter((i) => !rvMomentDone(i)).length : d.flags.length;
   const statusChip = RV.vf ? `<span class="chip keep">Dubbed: not checked yet</span>` : d.redub ? `<span class="chip dub">Dubbed: change anything, then redub</span>`
     : d.editable ? `<span class="chip keep">Waiting for review</span>` : `<span class="chip plain">${esc(d.job.status)}</span>`;
   main.innerHTML = `
   <div class="rv ${d.editable ? "editable" : ""}">
     <div class="rv-title">
       <div class="crumbs"><a href="#queue">Queue</a><span class="faint">›</span><b title="${esc(d.name)}">${epLabel(d.name)}</b>${episode(d.name).show ? `<span class="muted">${esc(episode(d.name).show)}</span>` : ""}</div>
-      ${statusChip}${nLook ? `<span class="chip look">${nLook} to check</span>` : `<span class="chip dub">Nothing flagged</span>`}
+      ${statusChip}${nLook ? `<span class="chip look" id="rvLookN">${nLook} to check</span>` : `<span class="chip dub" id="rvLookN">Nothing flagged</span>`}
       <span class="grow"></span>
       ${d.editable ? `<button id="rvDiscard">Discard my changes</button><button id="rvSave">${RV.dirty ? "Save" : "Saved"}</button>
         ${d.redub ? `<button class="primary" id="rvRedo" hidden title="Voice just these lines again; every other line keeps its voice"></button>
@@ -434,7 +436,7 @@ function rvShell() {
         <b>Timeline</b><span class="rv-time muted" id="rvRange"></span>
         <div class="seg" id="rvZoom"><button data-v="all">Whole episode</button><button data-v="240">4 min</button><button data-v="30">30 s</button></div>
         <span class="grow" style="flex:1"></span>
-        ${nLook ? `<span class="chip look" id="rvFlagPos">Needs a look ${nLook}</span><button id="rvPrev">‹ Prev</button><button id="rvNext">Next ›</button>` : ""}
+        ${nLook ? `<span class="chip look" id="rvFlagPos">${RV.vf ? `To check ${nLook}` : `Needs a look ${nLook}`}</span><button id="rvPrev">‹ Prev</button><button id="rvNext">Next ›</button>` : ""}
         ${d.editable ? `<button class="sm ghost" id="rvLockFrom" title="Start the next reviewed part here instead of where the last one ends (Shift+V)">⇤ Start here</button>
           <button id="rvLock" title="Mark everything from the last reviewed part to here as reviewed: locked against changes, and kept as it is in a redub (V)">✓ Reviewed to here</button>` : ""}
         ${d.editable ? `<button id="rvMarkCancel" hidden>Cancel</button><button class="primary" id="rvMark" title="Press at the song's start, play or seek to its end, press again (keys I and O)">♪ Mark a song</button>` : ""}
@@ -715,6 +717,8 @@ function rvStopAB() { if (RV && RV.ab) { RV.ab = null; clearInterval(RV.abTimer)
 function rvTick(i) {
   RV.ticks.has(i) ? RV.ticks.delete(i) : RV.ticks.add(i);
   store.set(`ticks.${RV.id}`, [...RV.ticks]);
+  const left = rvMoments("check").filter((k) => !rvMomentDone(k)).length, chip = $("#rvLookN");
+  if (chip) { chip.textContent = left ? `${left} to check` : "All checked"; chip.className = `chip ${left ? "look" : "dub"}`; }
   rvList();
 }
 async function rvDecide(verdict, question, done) {
@@ -1232,6 +1236,16 @@ async function rvRedoLines() {
 
 // Next or previous flag, passing over those in reviewed sections (all of them, if that's all there is).
 function rvStepFlag(dir) {
+  if (RV.vf) {  // the check: Prev / Next walk the "To check" list, the moments not yet ticked first
+    const all = rvMoments("check"), open = all.filter((i) => !rvMomentDone(i)), ids = open.length ? open : all, n = ids.length;
+    if (!n) return;
+    const at = dir > 0 ? ids.findIndex((i) => i > RV.m) : ids.length - 1 - ids.slice().reverse().findIndex((i) => i < RV.m);
+    const i = ids[dir > 0 ? (at < 0 ? 0 : at) : (at >= n || at < 0 ? n - 1 : at)];
+    rvGoMoment(i);
+    const pos = $("#rvFlagPos");
+    if (pos) pos.textContent = `To check ${ids.indexOf(i) + 1} of ${n}`;
+    return;
+  }
   const fs = RV.data.flags, n = fs.length;
   if (!n) return;
   for (let k = 1; k <= n; k++) {

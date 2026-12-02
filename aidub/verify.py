@@ -22,10 +22,34 @@ from . import lines as L
 from . import corrections, media, originals, review
 from .jobs import Store
 from .speak import GENDER_DOUBT, UNCLEAR, USER_DOUBT, VOICE_DOUBT
+from .translate import MISHEARD, UNCLEAR_EN
 
 MEDIA = {"preview.mp4": "video/mp4", "dub.m4a": "audio/mp4", "subs.en.vtt": "text/vtt"}
 LATE_S = 0.5
 FAST_TEMPO = 1.2
+SONG_JOIN_S = 30.0   # song rows this close together are one row: Son of Godzilla listed 38, many of them
+                     # one line long ("Song 1:21:26 to 1:21:26"), for one sequence of kept songs
+FOLD_NOTES = 8       # a note on more lines than this is one row on the Notes list, not one per line:
+                     # "Voiced from its own clip" and "the subtitle says something different" were
+                     # 60 % of every check list and ask nothing of you
+
+
+def split_notes(note: str) -> list[str]:
+    """A line's notes, split at "; " outside brackets: "may be misheard (삼촌 may be 삼천; the
+    English follows that)" is one note (it showed as two, the second "The English follows that)")."""
+    out, depth, cur = [], 0, ""
+    i = 0
+    while i < len(note):
+        ch = note[i]
+        depth += ch == "("
+        depth -= ch == ")" and depth > 0
+        if depth == 0 and note.startswith("; ", i):
+            out.append(cur)
+            cur, i = "", i + 2
+            continue
+        cur += ch
+        i += 1
+    return [n.strip() for n in out + [cur] if n.strip()]
 
 
 def folder(work: Path) -> Path:
@@ -135,6 +159,29 @@ def _kept_rows(lines: list[L.Line], lang: str) -> list[dict]:
     return out
 
 
+SONG_SUNG = 0.3   # under this, a line in a song doesn't sound sung
+CREDITS = re.compile(r"\b(by|directed|produced|producer|music|starring|presents|cooperation|thanks?)\b|@|💛",
+                     re.IGNORECASE)
+CAPS_NAME = re.compile(r"[A-Z]{3,}[ ,]+[A-Z]{3,}")   # TADAO TAKASHIMA
+
+
+def _dialogue_in_songs(lines: list[L.Line]) -> list[dict]:
+    """A line kept as part of a song (a mark you made, or found automatically) that has a
+    dialogue subtitle and doesn't sound sung: Son of Godzilla's "400..." (19:18) sat in a
+    song mark and was never dubbed; Midnight Diner 2's "I'm home." (39:47) was "heard as
+    singing" with no singing in it. Credits under the song (all capitals) aren't dialogue."""
+    out = []
+    for ln in lines:
+        ref = (ln.english_ref or "").strip()
+        if (ln.kind != L.SONG or not ref or ln.sung >= SONG_SUNG or CREDITS.search(ref) or CAPS_NAME.search(ref) or (re.search(r"[A-Z]", ref) and not re.search(r"[a-z]", ref))
+                or ln.kept_why.startswith("opening or end credits")):
+            continue
+        out.append({"t": ln.start, "kind": "kept", "group": CHECK, "title": "Dialogue kept as a song", "line": ln.id,
+                    "detail": f"“{ref[:70]}” is a subtitled line inside a song ({ln.kept_why or 'song'}) and isn't dubbed. "
+                              "To dub it, use “dub it” on its subtitle."})
+    return out
+
+
 def _clock(t: float) -> str:
     t = int(t)
     return f"{t // 3600}:{t // 60 % 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
@@ -184,11 +231,19 @@ def two_voices(job, lines: list[L.Line]) -> list[dict]:
 def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
     """Everything worth a listen in a finished dub, each in one of the screen's three groups."""
     out = []
+    joined: list[list[dict]] = []
     for r in review.regions(lines, duration):
-        label = {"opening": "Opening", "ending": "Ending"}.get(r["kind"], "Song")
-        out.append({"t": r["start"], "end": r["end"], "kind": "song", "group": SONGS,
-                    "title": f"{label} {_clock(r['start'])} to {_clock(r['end'])}: original kept",
-                    "detail": "; ".join(r.get("reasons", []))})
+        if joined and r["kind"] == joined[-1][-1]["kind"] and r["start"] - joined[-1][-1]["end"] <= SONG_JOIN_S:
+            joined[-1].append(r)
+        else:
+            joined.append([r])
+    for rs in joined:
+        a, b = rs[0]["start"], rs[-1]["end"]
+        label = {"opening": "Opening", "ending": "Ending"}.get(rs[0]["kind"], "Song")
+        reasons = list(dict.fromkeys(x for r in rs for x in r.get("reasons", [])))
+        out.append({"t": a, "end": b, "kind": "song", "group": SONGS,
+                    "title": f"{label} {_clock(a)} to {_clock(b)}: original kept" + (f" ({len(rs)} parts)" if len(rs) > 1 else ""),
+                    "detail": "; ".join(reasons)})
     lang = language(job, lines)
     said_in = language_name(lang)
     doubt: dict[str, list] = {}  # a character the gender model hears as the other gender, once each
@@ -220,9 +275,16 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
         if tempo > FAST_TEMPO:
             out.append({"t": ln.start, "kind": "fast", "group": NOTES, "title": f"Played {tempo:.2f} times as fast", "line": ln.id,
                         "detail": f"“{ln.en[:60]}”"})
-        for note in (ln.check_note or "").split("; "):
+        for note in split_notes(ln.check_note or ""):
             if note.startswith(GENDER_DOUBT):
                 doubt.setdefault(note.split(": ", 1)[-1], []).append(ln)
+                continue
+            if note.startswith(MISHEARD) or note.startswith(UNCLEAR_EN):
+                # Worth a listen, and only you can tell: on the "To check" list (they were notes).
+                what = note[len(MISHEARD if note.startswith(MISHEARD) else UNCLEAR_EN):].strip(" :")
+                out.append({"t": ln.start, "kind": "words", "group": CHECK, "line": ln.id,
+                            "title": "The original words may be misheard" if note.startswith(MISHEARD) else "The English may not make sense",
+                            "detail": f"“{ln.en[:60]}” under “{ln.source_text[:40]}”" + (f": {what.strip('()')}" if what else "")})
                 continue
             if note and UNCLEAR not in note and VOICE_DOUBT not in note and USER_DOUBT not in note and note != ln.fallback:
                 out.append({"t": ln.start, "kind": "note", "group": NOTES, "title": note[:1].upper() + note[1:], "line": ln.id,
@@ -234,7 +296,7 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
         out.append({"t": ls[0].start, "kind": "voice", "group": CHECK, "title": f"{name} may be the other gender",
                     "line": ls[0].id, "detail": f"The voice model hears most of {name}'s {len(ls)} lines as the other "
                     "gender. If they are, set their gender on the Voices page (their voice is made again), then redo them."})
-    out += _kept_rows(lines, lang)
+    out += _kept_rows(lines, lang) + _dialogue_in_songs(lines)
     if job is not None:
         out += unvoiced_cues(job, lines, kept_with_words(lines, lang)) + two_voices(job, lines)
         for a, b in job.qc.get("faces_one_person") or []:
@@ -244,8 +306,26 @@ def moments(lines: list[L.Line], duration: float, job=None) -> list[dict]:
         if track.get("trusted") is False:
             out.append({"t": 0.0, "kind": "subs", "group": CHECK, "title": "Dubbed from the speech, not the subtitles",
                         "detail": str(track.get("why") or "")})
+    out = fold_notes(out)
     out.sort(key=lambda m: m["t"])
     return [{**m, "t": round(m["t"], 2)} for m in out]
+
+
+def fold_notes(out: list[dict]) -> list[dict]:
+    """A note on many lines is one row naming them all (the lines keep their note in the list
+    of subtitles); the rest stay one row each."""
+    by: dict[str, list[dict]] = {}
+    for m in out:
+        if m["group"] == NOTES and m["kind"] == "note" and m.get("line") is not None:
+            by.setdefault(m["title"], []).append(m)
+    folded = {t for t, ms in by.items() if len(ms) > FOLD_NOTES}
+    keep = [m for m in out if not (m["group"] == NOTES and m["kind"] == "note" and m["title"] in folded)]
+    for t in folded:
+        ms = by[t]
+        when = ", ".join(_clock(m["t"]) for m in ms[:12]) + (", …" if len(ms) > 12 else "")
+        keep.append({"t": ms[0]["t"], "kind": "note", "group": NOTES, "title": f"{t} ({len(ms)} lines)",
+                     "line": ms[0]["line"], "lines": [m["line"] for m in ms], "detail": f"at {when}"})
+    return keep
 
 
 def pending(store: Store, work_root: Path) -> list[dict]:

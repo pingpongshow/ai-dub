@@ -137,3 +137,26 @@ def test_a_line_taken_out_stays_out_in_a_redub_of_the_whole_episode():
     # English written for it before it was taken out doesn't dub it again.
     assert review.user_english({"lines": {"3": {"en": "Hi.", "remove": True}, "4": {"en": "Yes."}}}) == {4: "Yes."}
     assert "remove" in review.LINE_CHOICE  # carried to a later job of the same file
+
+
+def test_the_check_list_puts_doubts_first_and_folds_what_asks_nothing():
+    # 60 % of every check list was notes that ask nothing; the misheard flags were among them.
+    from aidub import lines as L, verify as V
+    from aidub.translate import MISHEARD
+    lines = []
+    for i in range(12):
+        lines.append(L.Line(id=i + 1, start=10.0 * i, end=10.0 * i + 2, kind=L.SPEECH, en="Fine.", take="x.wav",
+                            source_text="はい", check_note="the subtitle says something different from the speech"))
+    lines[3].check_note = f"{MISHEARD} (삼촌 may be 삼천; the English follows that)"
+    lines.append(L.Line(id=20, start=300.0, end=301.0, kind=L.SONG, english_ref="400...", kept_why="kept by you", sung=0.2))
+    lines.append(L.Line(id=21, start=310.0, end=311.0, kind=L.SONG, english_ref="Music by MASARU SATO", kept_why="kept by you"))
+    ms = V.moments(lines, 400.0)
+    words = [m for m in ms if m["kind"] == "words"]
+    assert len(words) == 1 and words[0]["group"] == V.CHECK and "삼촌 may be 삼천" in words[0]["detail"]
+    assert not any("English follows that)" in m["title"] for m in ms)          # one note, not split in two
+    folded = [m for m in ms if m["title"].startswith("The subtitle says something different")]
+    assert len(folded) == 1 and folded[0]["title"].endswith("(11 lines)") and len(folded[0]["lines"]) == 11
+    dlg = [m for m in ms if m["title"] == "Dialogue kept as a song"]
+    assert [m["line"] for m in dlg] == [20]                                      # credits aren't dialogue
+    songs = [m for m in ms if m["kind"] == "song"]
+    assert len(songs) == 1 and "(2 parts)" in songs[0]["title"]                  # 10 s apart: one row
