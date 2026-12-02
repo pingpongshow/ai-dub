@@ -2517,3 +2517,14 @@ def test_english_subtitles_follow_the_dubbed_takes():
     cues = D._no_overlap([Cue(10.0, 12.6, "x"), Cue(12.0, 13.0, "y"), Cue(12.3, 14.0, "z")])
     assert cues[0].end == 11.95                    # ends as the next one starts
     assert cues[1].end == 12.8                     # but stays up long enough to read
+
+
+def test_a_tone_chosen_on_the_review_page():
+    from aidub import review, speak
+    v = speak.tone_vector("angry", 0.8)
+    assert v[speak.EMOTIONS.index("angry")] == 0.8 and sum(v) == 0.8
+    assert speak.tone_vector("") is None and speak.tone_vector("shouty") is None
+    ln = L.Line(id=1, start=0, end=2)
+    assert review.set_tone(ln, "Sad") and ln.tone == "sad"
+    assert not review.set_tone(ln, "shouty") and ln.tone == "sad"
+    assert review.set_tone(ln, "same") and ln.tone == ""  # back to the original's delivery

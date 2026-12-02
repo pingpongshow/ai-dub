@@ -65,6 +65,8 @@ class Line:
     fallback: str = ""                # why the original audio was kept, if it was
     kept_why: str = ""                # why a song / titles line keeps the original (for the review screen)
     decided: str = ""                 # "keep" or "dub" when the review screen decided it; nothing overrules it
+    tone: str = ""                    # the emotion the review asked for ("angry", ...; speak.EMOTIONS), in place of
+                                      # the original line's: "" voices it as the original says it
 
     @property
     def duration(self) -> float:

@@ -479,7 +479,7 @@ class Service:
                 mine["remove"] = True
                 continue
             mine.pop("remove", None)
-            mine.update({k: v for k, v in ch.items() if k in ("en", "character") and v})
+            mine.update({k: v for k, v in ch.items() if k in ("en", "character", "tone") and v})
         review.save_decisions(work, {**dec, "started": True})
         verify.put_back(self.store, jid)
         done = review.reset_for_lines(work, Path(j["path"]), changes, self.profiles.get(j["profile"]), dec.get("lines", {}))

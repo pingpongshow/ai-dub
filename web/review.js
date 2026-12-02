@@ -855,14 +855,55 @@ function rvAfterLines(c) {
 function rvAfterChip(c) {
   const ls = rvAfterLines(c), k = esc(c.key);
   if (!ls.length || !RV.data.redo_lines) return `<span class="chip plain">${ls.length ? "Dubbed" : "Kept"}</span>`;
+  const voiced = ls.filter((l) => l.kind === "speech" && l.outcome !== "removed");
   if (ls.some((l) => RV.redo[l.id])) {
     const out = ls.every((l) => RV.redo[l.id] && RV.redo[l.id].remove);
-    return `<button class="chip mine" data-after="${k}" title="Click to undo">${out ? "✕ Taken out on Redo" : "↻ Dubbed on Redo"}</button>`;
+    const tone = rvToneOf(ls);
+    const chip = `<button class="chip mine" data-after="${k}" title="Click to undo">${out ? "✕ Taken out on Redo" : tone ? `↻ Revoiced ${esc(rvToneWord(tone))} on Redo` : "↻ Dubbed on Redo"}</button>`;
+    return out || !voiced.length ? chip : `<div class="rv-after">${chip}${rvToneMenu(voiced, k)}</div>`;
   }
-  if (ls.some((l) => l.kind === "speech" && l.outcome !== "removed")) {
-    return `<button class="chip dub" data-after="${k}" title="Click to take this line out of the dub: the original plays here">Dubbed · ✕ don't dub</button>`;
+  if (voiced.length) {
+    return `<div class="rv-after"><button class="chip dub" data-after="${k}" title="Click to take this line out of the dub: the original plays here">Dubbed · ✕ don't dub</button>${rvToneMenu(voiced, k)}</div>`;
   }
   return `<button class="chip keep" data-after="${k}" title="Click to dub this line with the subtitle's English">Kept · ↻ dub it</button>`;
+}
+// Revoicing a dubbed line in another tone: the original line's delivery was wrong for it (a
+// quiet line said angrily, a joke said flat). Redo voices it with the emotion chosen here in
+// place of the original's; "as the original" just gives it a new take, and puts back the
+// original's delivery after a tone was chosen before.
+const RV_TONES = [["same", "the original's tone (new take)"], ["calm", "calm"], ["happy", "happy"], ["sad", "sad"],
+  ["melancholic", "melancholic"], ["angry", "angry"], ["afraid", "afraid"], ["surprised", "surprised"], ["disgusted", "disgusted"]];
+function rvToneWord(t) { return t === "same" ? "as the original" : t; }
+function rvToneOf(ls) { const t = ls.map((l) => (RV.redo[l.id] || {}).tone).filter(Boolean); return t.length ? t[0] : ""; }
+function rvToneMenu(ls, key) {
+  const now = rvToneOf(ls), was = ls.map((l) => l.tone).find(Boolean) || "";
+  const opts = RV_TONES.map(([v, w]) => `<option value="${v}" ${now === v ? "selected" : ""}>${esc(w)}${v === was ? " (now)" : ""}</option>`).join("");
+  return `<select class="tone" data-tone="${esc(key)}" title="Voice this line again in another tone or emotion: it's redone when you press “↻ Redo” at the top">
+    <option value="">${now ? "✕ Keep its tone" : was ? `🎭 Tone: ${esc(was)}` : "🎭 Revoice…"}</option>${opts}</select>`;
+}
+function rvSetTone(ls, tone) {
+  for (const l of ls) {
+    const cur = RV.redo[l.id] && !RV.redo[l.id].remove ? { ...RV.redo[l.id] } : null;
+    if (tone) RV.redo[l.id] = { en: "", ...(cur || {}), tone };
+    else if (cur) {
+      delete cur.tone;
+      if (cur.en || cur.other_voice || cur.typed) RV.redo[l.id] = cur; else delete RV.redo[l.id];
+    }
+  }
+  if (tone) toast(`${ls.length > 1 ? `${ls.length} lines are` : "It's"} voiced again ${tone === "same" ? "as the original says it" : `sounding ${tone}`} when you press “↻ Redo” at the top`);
+  rvRedoButton(); rvList(); rvInspector(); rvDraw();
+}
+function rvWireTone(box) {
+  box.querySelectorAll("[data-tone]").forEach((x) => {
+    x.onclick = (ev) => ev.stopPropagation();
+    x.onchange = () => {
+      const k = x.dataset.tone, id = Number(k);
+      const c = RV.data.cues.find((q) => q.key === k);
+      const ls = c && String(id) !== k ? rvAfterLines(c).filter((l) => l.kind === "speech" && l.outcome !== "removed")
+        : RV.data.lines.filter((l) => l.id === id);
+      rvSetTone(ls, x.value);
+    };
+  });
 }
 function rvAfterClick(key) {
   const c = RV.data.cues.find((x) => x.key === key);
@@ -889,7 +930,7 @@ function rvLangName() {
 function rvTypedEnglish(id, text) {
   const l = RV.data.lines.find((x) => x.id === Number(id)) || {}, en = (text || "").trim(), cur = RV.redo[id];
   if (en && en !== (l.en || "")) RV.redo[id] = { ...(cur && !cur.remove ? cur : {}), en, typed: true };
-  else if (cur && cur.typed && !cur.other_voice) delete RV.redo[id];
+  else if (cur && cur.typed && !cur.other_voice && !cur.tone) delete RV.redo[id];
   else if (cur && !cur.remove) cur.en = "";
   rvRedoButton(); rvDraw();
 }
@@ -906,7 +947,7 @@ function rvEnglishHere(l) {
         <span class="small muted">On the Redo list as soon as you type.</span></span></span>`;
   }
   if (pending) {
-    return `<span class="row" style="gap:6px;align-items:center"><span class="chip dub">↻ Will be redone${pending.en ? `: “${esc(pending.en)}”` : ""}</span>
+    return `<span class="row" style="gap:6px;align-items:center"><span class="chip dub">↻ Will be redone${pending.tone ? ` ${esc(pending.tone === "same" ? "as the original says it" : `sounding ${pending.tone}`)}` : ""}${pending.en ? `: “${esc(pending.en)}”` : ""}</span>
       <button class="sm ghost" data-ledit="${l.id}">✎ Change English</button><button class="sm ghost" data-lundo="${l.id}">Don't redo</button></span>`;
   }
   if (l.outcome === "removed") {
@@ -1013,6 +1054,7 @@ function rvListWire() {
     if (ev.key === "Escape") cancelEdit();
   }));
   box.querySelectorAll("[data-after]").forEach((b) => (b.onclick = (ev) => { ev.stopPropagation(); rvAfterClick(b.dataset.after); }));
+  rvWireTone(box);
   box.querySelectorAll("[data-cycle]").forEach((b) => (b.onclick = () => {
     const k = b.dataset.cycle, now = RV.dec.cues[k], q = RV.data.cues.find((c) => c.key === k);
     if (q && rvGuard(q.start, q.end)) return;
@@ -1139,13 +1181,16 @@ function englishRow(l, ed) {
 function rvRedoState(l) {
   const pending = RV.redo[l.id], kept = l.kind !== "speech" && l.outcome !== "removed";
   const take = l.kind === "speech" ? `<button class="sm ghost" data-remove="${l.id}" title="Take this line out of the dub: the original plays here and nothing is voiced">Don't dub this line</button>` : "";
+  const tone = l.kind === "speech" && l.outcome !== "removed" ? rvToneMenu([l], String(l.id)) : "";
   if (pending) {
-    return `<span class="chip dub">✓ Will be redone${pending.en ? " with this English" : ""}</span><button class="sm ghost" data-unredo="${l.id}">Don't redo</button>${take}`;
+    const how = [pending.en ? "with this English" : "", pending.tone ? (pending.tone === "same" ? "as the original says it" : `sounding ${pending.tone}`) : ""].filter(Boolean).join(", ");
+    return `<span class="chip dub">✓ Will be redone${how ? ` ${how}` : ""}</span><button class="sm ghost" data-unredo="${l.id}">Don't redo</button>${tone}${take}`;
   }
   if (kept) return `<span class="small muted">Once you type, it's on the Redo list.</span>`;
-  return `<button class="sm" data-redo="${l.id}">${l.outcome === "removed" ? "↻ Dub it again" : "↻ Redo this line"}</button>${take}`;
+  return `<button class="sm" data-redo="${l.id}">${l.outcome === "removed" ? "↻ Dub it again" : "↻ Redo this line"}</button>${tone}${take}`;
 }
 function rvWireRedoState(box) {
+  rvWireTone(box);
   box.querySelectorAll("[data-redo]").forEach((b) => (b.onclick = () => {
     const id = Number(b.dataset.redo), t = box.querySelector(`[data-redo-en="${id}"]`);
     RV.redo[id] = { en: t ? t.value.trim() : "" };
@@ -1234,6 +1279,7 @@ async function rvRedoLines() {
     const who = (RV.dec.lines[id] || {}).character;
     if (who) ch.character = who;
     if (RV.redo[id].other_voice) ch.other_voice = true;
+    if (RV.redo[id].tone) ch.tone = RV.redo[id].tone;
     changes[id] = ch;
   }
   const voiced = Object.keys(changes).length - removed;

@@ -278,7 +278,7 @@ def draft_english(job: Job, lines: list[L.Line]) -> int:
 # Choices from an earlier review of the same file --------------------------------------------------
 REUSE_OVERLAP = 0.5     # an earlier line is this line when they share this much of the longer one ...
 REUSE_TEXT = 0.6        # ... and say much the same (a re-run hears a word or two differently)
-LINE_CHOICE = ("character", "en", "gender", "other_voice", "remove")
+LINE_CHOICE = ("character", "en", "gender", "other_voice", "remove", "tone")
 
 
 def _similar(a: str, b: str) -> bool:
@@ -736,6 +736,8 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
     learn = bool(getattr(job, "cfg", None) and job.cfg.get("review.learn_speakers", True))
     for lid, choice in (d.get("lines") or {}).items():
         ln = by_id.get(int(lid))
+        if ln and choice.get("tone") and set_tone(ln, choice["tone"]):
+            changed.add(ln.id)
         was = ln.character if ln else ""
         if ln and prof and choose_voice(prof, ln, choice, new_chars):
             changed.add(ln.id)
@@ -890,6 +892,20 @@ def can_redo_lines(work: Path) -> bool:
     return can_redub(work) and (work / "lines").is_dir() and (work / "lines.json").exists()
 
 
+TONE_AS_HEARD = "same"  # a tone choice that puts back the original line's delivery
+
+
+def set_tone(ln: L.Line, tone: str) -> bool:
+    """The emotion to voice a line with, as chosen on the review page; "same" clears it."""
+    from .speak import EMOTIONS
+    t = str(tone or "").lower()
+    t = "" if t == TONE_AS_HEARD else t
+    if t and t not in EMOTIONS or t == ln.tone:
+        return False
+    ln.tone = t
+    return True
+
+
 def other_voice(prof, ln: L.Line) -> None:
     """Swap a line between its own clip and its character's usual voice. By ear, nearly every
     time exactly one of the two is right (23 of 24 lines), and nothing measured says which."""
@@ -933,6 +949,8 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
             if prof and ln.source_text:  # (used in later episodes only with translate.memory on)
                 from .translate import remember_in
                 remember_in(prof, [(ln.source_text, ln.en)], live.name)  # the show remembers it for later episodes
+        if ch.get("tone"):
+            set_tone(ln, ch["tone"])
         if prof:
             choose_voice(prof, ln, ch)
             if ch.get("other_voice"):
@@ -1000,7 +1018,7 @@ def view(cfg, row: dict, prof) -> dict:
             "lines": [{"id": ln.id, "start": round(ln.start, 2), "end": round(ln.end, 2), "kind": ln.kind,
                        "character": ln.character, "speaker": ln.speaker, "scene": ln.scene, "english": ln.english_ref, "draft": ln.en_draft, "doubt": ln.en_doubt,
                        "source": ln.source_text,
-                       "sung": ln.sung, "voice_note": ln.voice_note, "kept_why": ln.kept_why, "decided": ln.decided,
+                       "sung": ln.sung, "voice_note": ln.voice_note, "kept_why": ln.kept_why, "decided": ln.decided, "tone": ln.tone, "emotion": ln.emotion,
                        "fallback": ln.fallback if redub else "", "en": ln.en if redub else "",
                        "outcome": outcome(ln) if redub else "", "unclear": ln.check_note if redub else ""}
                       for ln in lines],

@@ -320,6 +320,12 @@ Check tab, or any line on the Subtitles tab or the timeline.
 
 - **↻ Redo this line** voices it again; type new English first to change the
   words, including on the Subtitles tab (**✎ Change English**).
+- **🎭 Revoice…** (next to a subtitle's chip on the Subtitles tab, and in
+  Details) is for a line said in the wrong tone or emotion: pick calm, happy,
+  sad, melancholic, angry, afraid, surprised or disgusted, and Redo voices it
+  that way instead of copying the original line's delivery (how strongly:
+  `speak.tone_strength`). "The original's tone" just gives it a new take. The
+  choice is kept for a later redub of the whole episode.
 - **Try the other voice** voices it from its own clip instead of the speaker's
   usual voice, or the other way round.
 - The speaker's name opens the list of speakers, each with their voice clip to

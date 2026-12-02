@@ -346,6 +346,15 @@ def test_redo_a_few_lines_of_a_finished_dub(client, cfg, media_root):
         assert c.post(f"/api/jobs/{jid}/lines/{short[0]}/as-voice", json={}).status_code == 409
     # The English is remembered for a later redub of the whole episode.
     assert c.get(f"/api/jobs/{jid}/review").json()["decisions"]["lines"][str(one["id"])]["en"] == "A brand new line."
+    # A line voiced in the wrong tone is voiced again in the one chosen, and it's remembered.
+    res = c.post(f"/api/jobs/{jid}/lines/redo", json={"lines": {str(other["id"]): {"tone": "angry"}}})
+    assert res.status_code == 200, res.text
+    svc.run_one(svc.store.next_queued())
+    assert svc.store.get(jid)["status"] == J.DONE
+    assert {ln.id: ln for ln in L.load(work / "lines.json")}[other["id"]].tone == "angry"
+    r = c.get(f"/api/jobs/{jid}/review").json()
+    assert r["decisions"]["lines"][str(other["id"])]["tone"] == "angry"
+    assert next(ln for ln in r["lines"] if ln["id"] == other["id"])["tone"] == "angry"
 
 
 def test_add_a_whole_season_with_the_shows_setting(client, cfg, media_root):

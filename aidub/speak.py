@@ -90,6 +90,15 @@ def _direction(job: Job, ln: L.Line) -> str:
     return direction(ln, usual, float(3.0 if lift in (None, "") else lift))
 
 
+def tone_vector(tone: str, strength: float = 0.75) -> list[float] | None:
+    """The emotion chosen on the review page ("angry"), as the voice model's vector."""
+    if (tone or "").lower() not in EMOTIONS:
+        return None
+    v = [0.0] * len(EMOTIONS)
+    v[EMOTIONS.index(tone.lower())] = strength
+    return v
+
+
 def emo_vector(tag: str, strength: float = 0.7) -> list[float] | None:
     name = SENSEVOICE_TO_VECTOR.get((tag or "").upper().strip("<|>"))
     if not name:
@@ -492,7 +501,13 @@ def _requests(job: Job, ln: L.Line, text: str, takes: int, tag: str, dlg, sr, fa
     req_base = {"text": spoken(text), "speaker_ref": ref}
     if ln.voice_note.startswith("house voice") and ref == ln.voice:
         req_base["speaker_text"] = house.sample_text(job, ref)  # the words the voice file says
-    if caps.get("emotion_tags"):
+    tone = tone_vector(ln.tone, float(job.cfg.get("speak.tone_strength") or 0.75))
+    if tone and caps.get("emotion_tags"):
+        req_base["emotion"] = {**{v: k for k, v in SENSEVOICE_TO_VECTOR.items()}, "melancholic": "SAD"}.get(ln.tone.lower(), "")
+    elif tone and caps.get("emotion_vector", True):
+        # Your choice, in place of the original line's delivery (which was wrong for it).
+        req_base["emo_vector"], req_base["emo_alpha"] = tone, 1.0
+    elif caps.get("emotion_tags"):
         emo = _direction(job, ln)
         if emo:
             req_base["emotion"] = emo  # said as a direction ([angry])
