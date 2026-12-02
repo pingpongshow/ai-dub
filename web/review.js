@@ -190,16 +190,31 @@ function rvMergeLocks(list) {
   }
   return out;
 }
-// What "Reviewed to here" would lock: from where the last reviewed part ends (or the start you
-// set) to the playhead, finishing the line that's playing rather than cutting through it.
+// The stretch you have been watching without jumping away: playing on, skipping a little ahead
+// or going back within it keeps it; a jump anywhere else starts a new one. So after skipping
+// part of the film, "Reviewed to here" locks only what you watched, and the parts you skipped
+// stay open: several reviewed parts with gaps between them.
+const WATCH_SKIP_S = 15;
+function rvWatch(t) {
+  const w = RV.watched;
+  if (!w) {
+    const ends = RV.locks.filter((x) => x.end <= t).map((x) => x.end);
+    RV.watched = [ends.length ? Math.max(...ends) : 0, t];
+  } else if (t >= w[0] - 1 && t <= w[1] + WATCH_SKIP_S) w[1] = Math.max(w[1], t);
+  else RV.watched = [t, t];
+}
+// What "Reviewed to here" would lock: from where you started watching (or where the last
+// reviewed part ends, if later, or the start you set) to the playhead, finishing the line
+// that's playing rather than cutting through it.
 function rvLockRange() {
   const t = rvNow();
   if (rvLockAt(t)) return null;
   const inLine = (u) => RV.data.lines.find((l) => (l.kind === "speech" || l.kind === "song") && u > l.start && u < l.end);
   const ends = RV.locks.filter((x) => x.end <= t).map((x) => x.end);
-  let a = RV.lockFrom != null && RV.lockFrom < t ? RV.lockFrom : ends.length ? Math.max(...ends) : 0;
+  const from = Math.max(ends.length ? Math.max(...ends) : 0, RV.watched && RV.watched[0] <= t ? RV.watched[0] : 0);
+  let a = RV.lockFrom != null && RV.lockFrom < t ? RV.lockFrom : from;
   let b = t;
-  const lb = inLine(b), la = RV.lockFrom != null ? inLine(a) : null;
+  const lb = inLine(b), la = a > 0 && !ends.includes(a) ? inLine(a) : null;
   if (lb) b = lb.end + 0.05;
   if (la) a = la.start - 0.05;
   a = Math.max(0, +a.toFixed(2)); b = Math.min(RV.data.duration, +b.toFixed(2));
@@ -241,7 +256,7 @@ async function rvLockHere() {
 function rvLockStart() {
   const t = rvNow();
   RV.lockFrom = RV.lockFrom != null && Math.abs(RV.lockFrom - t) < 0.2 ? null : t;
-  toast(RV.lockFrom == null ? "Start cleared: the reviewed part starts where the last one ends"
+  toast(RV.lockFrom == null ? "Start cleared: the reviewed part starts where you started watching"
     : `The next reviewed part starts at ${fmtT(t, false)}. Play to its end, then “Reviewed to here” (V).`);
   rvLockButton(); rvDraw();
 }
@@ -356,7 +371,7 @@ async function pageReview(id, lineId) {
     search: "", spk: null, follow: true, view: keep ? keep.view : [0, Math.min(240, data.duration)], markIn: null, flag: -1,
     redo: keep && keep.redo ? keep.redo : {},
     ticks: new Set(store.get(`ticks.${id}`, [])), m: -1, ab: null,
-    locks: (data.decisions && data.decisions.locked) || [], lockFrom: keep ? keep.lockFrom : null,
+    locks: (data.decisions && data.decisions.locked) || [], lockFrom: keep ? keep.lockFrom : null, watched: keep ? keep.watched : null,
   };
   if (RV.vf) RV.vgroup = keep && keep.vgroup || VF_TABS.map(([g]) => g).find((g) => RV.vf.moments.some((m) => m.group === g)) || "check";
   for (const k of ["regions", "cues", "lines"]) if (!RV.dec[k]) RV.dec[k] = k === "regions" ? [] : {};
@@ -437,8 +452,8 @@ function rvShell() {
         <div class="seg" id="rvZoom"><button data-v="all">Whole episode</button><button data-v="240">4 min</button><button data-v="30">30 s</button></div>
         <span class="grow" style="flex:1"></span>
         ${nLook ? `<span class="chip look" id="rvFlagPos">${RV.vf ? `To check ${nLook}` : `Needs a look ${nLook}`}</span><button id="rvPrev">‹ Prev</button><button id="rvNext">Next ›</button>` : ""}
-        ${d.editable ? `<button class="sm ghost" id="rvLockFrom" title="Start the next reviewed part here instead of where the last one ends (Shift+V)">⇤ Start here</button>
-          <button id="rvLock" title="Mark everything from the last reviewed part to here as reviewed: locked against changes, and kept as it is in a redub (V)">✓ Reviewed to here</button>` : ""}
+        ${d.editable ? `<button class="sm ghost" id="rvLockFrom" title="Start the next reviewed part here instead of where you started watching (Shift+V)">⇤ Start here</button>
+          <button id="rvLock" title="Mark what you watched, from where you started (or the last reviewed part) to here, as reviewed: locked against changes, and kept as it is in a redub. Skip ahead and it starts a new part, leaving the skipped stretch open (V)">✓ Reviewed to here</button>` : ""}
         ${d.editable ? `<button id="rvMarkCancel" hidden>Cancel</button><button class="primary" id="rvMark" title="Press at the song's start, play or seek to its end, press again (keys I and O)">♪ Mark a song</button>` : ""}
       </div>
       <div class="rv-lanes">
@@ -569,6 +584,7 @@ function rvSync(force) {
 function rvLoading(on) { RV.loading = on; rvClock(); }
 function rvClock() {
   const t = rvNow();
+  rvWatch(t);
   $("#rvTime").textContent = `${fmtT(t)} / ${fmtT(RV.data.duration, false)}${RV.loading ? " · loading…" : ""}`;
   rvLockButton();
   const r = regionsNow().find((x) => t >= x.start && t <= x.end && x.action === "keep");

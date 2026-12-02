@@ -270,9 +270,12 @@ Keys: Space play/pause · ←/→ seek 1 s (Shift: 5 s) · K keep · D dub · S 
 Delete removes a region.
 
 **Marking parts reviewed.** As you work through a title, press **✓ Reviewed to
-here** (V). Everything from the end of the last reviewed part to the playhead is
-marked reviewed; the part ends after the line that's playing, not in the middle
-of it. **⇤ Start here** (Shift+V) starts the next part somewhere else. A
+here** (V). What you watched, from where you started (or the end of the last
+reviewed part, if later) to the playhead, is marked reviewed; the part ends after
+the line that's playing, not in the middle of it. Jump ahead (more than 15 s)
+and the next part starts where you landed, so you can mark several parts with
+gaps between them and the skipped stretches stay open. The button shows the
+part it would mark. **⇤ Start here** (Shift+V) sets the start yourself. A
 reviewed part shows as a green band on the timeline, and it is locked:
 
 - nothing in it can be changed (songs, subtitles, speakers, English), and its
