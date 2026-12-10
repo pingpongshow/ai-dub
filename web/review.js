@@ -181,6 +181,14 @@ function rvGuard(a, b) {
   toast("🔒 This part is marked reviewed. Unlock it to change it.");
   return true;
 }
+// The stretches not marked reviewed: the gaps between reviewed parts.
+function rvOpenParts() {
+  const out = [], d = RV.data.duration;
+  let t = 0;
+  for (const x of RV.locks.slice().sort((p, q) => p.start - q.start)) { if (x.start > t + 0.05) out.push([t, x.start]); t = Math.max(t, x.end); }
+  if (d > t + 0.05) out.push([t, d]);
+  return out;
+}
 function rvMergeLocks(list) {
   const out = [];
   for (const x of list.slice().sort((p, q) => p.start - q.start)) {
@@ -226,6 +234,8 @@ function rvLockButton() {
   const here = rvLockAt(rvNow()), r = here ? null : rvLockRange();
   b.textContent = here ? "🔒 Reviewed here" : r ? `✓ Reviewed ${fmtT(r[0], false)} → here` : "✓ Reviewed to here";
   b.disabled = !r;
+  const un = $("#rvLockUndo");
+  if (un) { const u = RV.lockUndo[RV.lockUndo.length - 1]; un.disabled = !u; un.title = u ? `Open ${fmtT(u.start, false)}–${fmtT(u.end, false)} again: undo the last part you marked reviewed (X)` : "Undo the last part you marked reviewed (X)"; }
   const f = $("#rvLockFrom");
   if (f) f.classList.toggle("on", RV.lockFrom != null);
 }
@@ -246,12 +256,33 @@ async function rvLockHere() {
   const redo = Object.keys(RV.redo).filter((id) => { const l = RV.data.lines.find((x) => x.id === Number(id)); return l && mid(l) >= a && mid(l) <= b; });
   if (redo.length && !confirm(`${redo.length} line${redo.length === 1 ? " in this part is" : "s in this part are"} on the Redo list. Mark it reviewed anyway? `
     + "They come off the list and keep the voice they have.")) return;
+  const took = Object.fromEntries(redo.map((id) => [id, RV.redo[id]]));
   redo.forEach((id) => delete RV.redo[id]);
   rvRedoButton();
   if (RV.dirty) await rvSave(false);  // what you decided in it is what stays
+  const from = RV.lockFrom;
   RV.lockFrom = null;
+  RV.lockUndo.push({ start: a, end: b, redo: took, from });
   await rvSaveLocks(rvMergeLocks([...RV.locks, { start: a, end: b, at: Date.now() / 1000 }]),
-    `✓ ${fmtT(a, false)}–${fmtT(b, false)} marked reviewed: locked`);
+    `✓ ${fmtT(a, false)}–${fmtT(b, false)} marked reviewed: locked. X undoes it`);
+}
+// Undo the last V (X): only the stretch that press added is opened again, so a part it joined
+// onto stays reviewed, and lines it took off the Redo list go back on.
+async function rvUndoLock() {
+  if (!RV.data.editable) return toast(RV_READONLY);
+  const u = RV.lockUndo.pop();
+  if (!u) return toast("Nothing to undo: no part marked reviewed since this page opened");
+  const out = [];
+  for (const x of RV.locks) {
+    if (x.end <= u.start || x.start >= u.end) { out.push(x); continue; }
+    if (u.start - x.start >= 0.5) out.push({ ...x, end: u.start });
+    if (x.end - u.end >= 0.5) out.push({ ...x, start: u.end });
+  }
+  Object.assign(RV.redo, u.redo);
+  rvRedoButton();
+  RV.lockFrom = u.from;
+  if (RV.sel && RV.sel.type === "lock") RV.sel = null;
+  await rvSaveLocks(out, `↶ ${fmtT(u.start, false)}–${fmtT(u.end, false)} is open again`);
 }
 function rvLockStart() {
   const t = rvNow();
@@ -371,7 +402,7 @@ async function pageReview(id, lineId) {
     search: "", spk: null, follow: true, view: keep ? keep.view : [0, Math.min(240, data.duration)], markIn: null, flag: -1,
     redo: keep && keep.redo ? keep.redo : {},
     ticks: new Set(store.get(`ticks.${id}`, [])), m: -1, ab: null,
-    locks: (data.decisions && data.decisions.locked) || [], lockFrom: keep ? keep.lockFrom : null, watched: keep ? keep.watched : null,
+    locks: (data.decisions && data.decisions.locked) || [], lockFrom: keep ? keep.lockFrom : null, watched: keep ? keep.watched : null, lockUndo: keep && keep.lockUndo ? keep.lockUndo : [],
   };
   if (RV.vf) RV.vgroup = keep && keep.vgroup || VF_TABS.map(([g]) => g).find((g) => RV.vf.moments.some((m) => m.group === g)) || "check";
   for (const k of ["regions", "cues", "lines"]) if (!RV.dec[k]) RV.dec[k] = k === "regions" ? [] : {};
@@ -453,7 +484,8 @@ function rvShell() {
         <span class="grow" style="flex:1"></span>
         ${nLook ? `<span class="chip look" id="rvFlagPos">${RV.vf ? `To check ${nLook}` : `Needs a look ${nLook}`}</span><button id="rvPrev">‹ Prev</button><button id="rvNext">Next ›</button>` : ""}
         ${d.editable ? `<button class="sm ghost" id="rvLockFrom" title="Mark the start of the next reviewed part here, instead of where you started watching; press again here to clear it (C)">⇤ Start here (C)</button>
-          <button id="rvLock" title="Mark what you watched, from where you started (or the last reviewed part) to here, as reviewed: locked against changes, and kept as it is in a redub. Skip ahead and it starts a new part, leaving the skipped stretch open. C marks the start yourself (V)">✓ Reviewed to here</button>` : ""}
+          <button id="rvLock" title="Mark what you watched, from where you started (or the last reviewed part) to here, as reviewed: locked against changes, and kept as it is in a redub. Skip ahead and it starts a new part, leaving the skipped stretch open. C marks the start yourself (V)">✓ Reviewed to here</button>
+          <button class="sm ghost" id="rvLockUndo" disabled>↶ Undo (X)</button>` : ""}
         ${d.editable ? `<button id="rvMarkCancel" hidden>Cancel</button><button class="primary" id="rvMark" title="Press at the song's start, play or seek to its end, press again (keys I and O)">♪ Mark a song</button>` : ""}
       </div>
       <div class="rv-lanes">
@@ -464,7 +496,7 @@ function rvShell() {
       <div class="rv-keys">
         <span><kbd>Space</kbd> play / pause</span><span><kbd>←</kbd><kbd>→</kbd> 1 s</span><span><kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> 5 s</span>
         ${d.editable ? `<span><kbd>I</kbd> <kbd>O</kbd> song starts / ends here</span><span><kbd>K</kbd> keep original</span><span><kbd>D</kbd> dub</span><span><kbd>S</kbd> song</span><span><kbd>Delete</kbd> remove region</span>` : ""}
-        ${d.editable ? `<span><kbd>V</kbd> reviewed to here</span><span><kbd>1</kbd>–<kbd>9</kbd> speaker of the selected line</span><span><kbd>Shift</kbd>+click select lines</span>` : ""}<span><kbd>N</kbd> <kbd>P</kbd> next / previous to check</span>${RV.vf ? `<span><kbd>A</kbd> A/B: original, then dub</span>` : ""}<span><kbd>Z</kbd> zoom</span>
+        ${d.editable ? `<span><kbd>C</kbd> <kbd>V</kbd> reviewed part starts / ends here</span><span><kbd>X</kbd> undo the last reviewed part</span><span><kbd>1</kbd>–<kbd>9</kbd> speaker of the selected line</span><span><kbd>Shift</kbd>+click select lines</span>` : ""}<span><kbd>N</kbd> <kbd>P</kbd> next / previous to check</span>${RV.vf ? `<span><kbd>A</kbd> A/B: original, then dub</span>` : ""}<span><kbd>Z</kbd> zoom</span>
       </div>
     </div>
   </div>`;
@@ -839,7 +871,7 @@ function rvSubRows() {
       ${ln.kept_why && (ln.kind === "song" || ln.kept_why === RV_REMOVED) ? `<span>· ${esc(ln.kept_why)}</span>` : ""}${flaggedLine(ln.id) ? `<span>· sounds sung</span>` : ""}
       ${ln.voice_note === "moved by pitch" ? `<span>· moved by pitch</span>` : ""}
       ${ln.fallback && ln.kind === "speech" ? `<span style="color:var(--bad)" title="${esc(ln.fallback)}">· left in ${esc(rvLangName())} in the dub</span>` : ""}</span>` : "";
-    return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : ""} ${ln && RV.multi && RV.multi.has(ln.id) ? "multi" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
+    return `<div class="srow ${sel ? "sel" : ""} ${shut ? "locked" : "open"} ${ln && RV.multi && RV.multi.has(ln.id) ? "multi" : ""}" data-key="${esc(c.key)}" data-a="${c.start}" data-b="${c.end}">
       <span class="t">${fmtT(c.start, false)}${shut ? `<span class="lk" title="Reviewed: locked">🔒</span>` : ""}</span><div class="x">${text}${draft}${dubSays}${change}${why}</div>
       ${c.cue && ed && RV.data.redub ? rvAfterChip(c)
         : c.cue && ed ? `<button class="chip ${cls}" data-cycle="${esc(c.key)}" title="Click: keep original / dub / Ai Dub decides">${esc(label)}</button>`
@@ -1772,6 +1804,14 @@ function rvDraw() {
       if (RV.redo && RV.redo[ln.id]) { g.strokeStyle = C.accent; g.lineWidth = 2; g.stroke(); }
     }
   }
+  // Not reviewed yet: yellow over every lane, so what's left to watch stands out
+  const top0 = ys[1][0], unCol = rvCss("--unrev");
+  for (const [a, b] of rvOpenParts()) {
+    const x0 = Math.max(0, X(a)), x1 = Math.min(W, X(b));
+    if (x1 <= x0) continue;
+    g.fillStyle = unCol; g.globalAlpha = 0.15; g.fillRect(x0, top0, x1 - x0, height - top0);
+    g.globalAlpha = 1; g.fillRect(x0, top0 - 3, x1 - x0, 3);
+  }
   // Reviewed sections: a band over every lane, and where the next one would start
   const okCol = C.dub;
   for (const x of RV.locks) {
@@ -1822,6 +1862,8 @@ function rvOverview(C) {
     g.fillStyle = r.source === "user" ? C.accent : shared ? C.show : C.keep;
     g.fillRect((r.start / d) * W, 4, Math.max(2, ((r.end - r.start) / d) * W), H - 8);
   }
+  g.fillStyle = rvCss("--unrev");
+  for (const [a, b] of rvOpenParts()) g.fillRect((a / d) * W, H - 3, Math.max(1, ((b - a) / d) * W), 3);
   g.fillStyle = C.dub;
   for (const x of RV.locks) g.fillRect((x.start / d) * W, H - 3, Math.max(2, ((x.end - x.start) / d) * W), 3);
   g.fillStyle = C.look;
@@ -1852,7 +1894,7 @@ function rvWire() {
   search.oninput = () => { RV.search = search.value; rvList(); };
   $("#rvFollow").onclick = (e) => { RV.follow = !RV.follow; e.target.textContent = RV.follow ? "Follow video ✓" : "Follow video"; };
   if ($("#rvNext")) { $("#rvNext").onclick = () => rvStepFlag(1); $("#rvPrev").onclick = () => rvStepFlag(-1); }
-  if ($("#rvLock")) { $("#rvLock").onclick = () => rvLockHere(); $("#rvLockFrom").onclick = () => rvLockStart(); rvLockButton(); }
+  if ($("#rvLock")) { $("#rvLock").onclick = () => rvLockHere(); $("#rvLockFrom").onclick = () => rvLockStart(); $("#rvLockUndo").onclick = () => rvUndoLock(); rvLockButton(); }
   if ($("#rvMark")) { $("#rvMark").onclick = () => rvMarkKey(); $("#rvMarkCancel").onclick = () => { RV.markIn = null; rvMarkButton(); rvDraw(); }; rvMarkButton(); }
   if ($("#rvReusedUndo")) $("#rvReusedUndo").onclick = () => rvReusedUndo();
   if (d.editable) {
@@ -2135,6 +2177,7 @@ document.addEventListener("keydown", (ev) => {
   else if (k === "p" || k === "P") rvStepFlag(-1);
   else if ((k === "c" || k === "C") && ed) rvLockStart();
   else if ((k === "v" || k === "V") && ed) { if (ev.shiftKey) rvLockStart(); else rvLockHere(); }
+  else if ((k === "x" || k === "X") && ed) rvUndoLock();
   else if (k === "z" || k === "Z") {
     const span = RV.view[1] - RV.view[0], d = RV.data.duration;
     const next = span >= d - 1 ? 240 : span > 60 ? 30 : "all";
