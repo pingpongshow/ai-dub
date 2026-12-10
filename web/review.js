@@ -296,15 +296,42 @@ async function rvUnlock(lock) {
   if (RV.sel && RV.sel.type === "lock") RV.sel = null;
   await rvSaveLocks(RV.locks.filter((x) => x.start !== lock.start), "Unlocked");
 }
+// Unlock only part of a reviewed part: from the playhead to its end ("from"), or from its start
+// to the playhead ("to"). The cut keeps the line that's playing on the open side, so it can be
+// changed. For a part marked reviewed in an earlier visit, where Undo no longer reaches.
+async function rvUnlockPart(lock, side) {
+  if (!RV.data.editable) return toast(RV_READONLY);
+  let t = rvNow();
+  if (!lock) lock = rvLockAt(t);
+  if (!lock || t <= lock.start + 0.3 || t >= lock.end - 0.3) return toast("Play or click to a moment inside the reviewed part first");
+  const ln = RV.data.lines.find((l) => (l.kind === "speech" || l.kind === "song") && t > l.start && t < l.end);
+  if (ln) t = side === "from" ? ln.start - 0.05 : ln.end + 0.05;
+  t = +Math.min(lock.end, Math.max(lock.start, t)).toFixed(2);
+  const [a, b] = side === "from" ? [t, lock.end] : [lock.start, t];
+  if (!confirm(`Unlock ${fmtT(a, false)}–${fmtT(b, false)}? ${side === "from" ? `${fmtT(lock.start, false)}–${fmtT(a, false)}` : `${fmtT(b, false)}–${fmtT(lock.end, false)}`} stays reviewed.`)) return;
+  const keep = side === "from" ? { ...lock, end: a } : { ...lock, start: b };
+  if (RV.sel && RV.sel.type === "lock") RV.sel = null;
+  await rvSaveLocks(RV.locks.filter((x) => x !== lock).concat(keep.end - keep.start >= 0.5 ? [keep] : []).sort((p, q) => p.start - q.start),
+    `🔓 ${fmtT(a, false)}–${fmtT(b, false)} is open again`);
+}
+function rvUnlockButtons(lock) {
+  return `<button class="sm" data-unlock="${lock.start}">Unlock</button>
+    <button class="sm ghost" data-unlock-from="${lock.start}" title="Open the part from the playhead to its end; what comes before stays reviewed (Shift+X)">Unlock from here on</button>
+    <button class="sm ghost" data-unlock-to="${lock.start}" title="Open the part from its start to the playhead; what comes after stays reviewed">Unlock up to here</button>`;
+}
 function rvLockNote(lock) {
   return `<div class="rv-locked"><span>🔒 <b>Reviewed</b> ${fmtT(lock.start, false)}–${fmtT(lock.end, false)}: locked, so nothing here changes${RV.data.redub ? ", and a redub keeps it as it is" : ""}.</span>
-    ${RV.data.editable ? `<button class="sm" data-unlock="${lock.start}">Unlock</button>` : ""}</div>`;
+    ${RV.data.editable ? `<div class="rv-unlock">${rvUnlockButtons(lock)}</div>` : ""}</div>`;
 }
 function rvWireUnlock(box) {
   box.querySelectorAll("[data-unlock]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
     const lock = RV.locks.find((x) => String(x.start) === b.dataset.unlock);
     if (lock) rvUnlock(lock);
+  }));
+  for (const side of ["from", "to"]) box.querySelectorAll(`[data-unlock-${side}]`).forEach((b) => (b.onclick = (e) => {
+    e.stopPropagation();
+    rvUnlockPart(RV.locks.find((x) => String(x.start) === b.dataset[side === "from" ? "unlockFrom" : "unlockTo"]), side);
   }));
 }
 function decisionsOut() {
@@ -496,7 +523,7 @@ function rvShell() {
       <div class="rv-keys">
         <span><kbd>Space</kbd> play / pause</span><span><kbd>←</kbd><kbd>→</kbd> 1 s</span><span><kbd>Shift</kbd>+<kbd>←</kbd><kbd>→</kbd> 5 s</span>
         ${d.editable ? `<span><kbd>I</kbd> <kbd>O</kbd> song starts / ends here</span><span><kbd>K</kbd> keep original</span><span><kbd>D</kbd> dub</span><span><kbd>S</kbd> song</span><span><kbd>Delete</kbd> remove region</span>` : ""}
-        ${d.editable ? `<span><kbd>C</kbd> <kbd>V</kbd> reviewed part starts / ends here</span><span><kbd>X</kbd> undo the last reviewed part</span><span><kbd>1</kbd>–<kbd>9</kbd> speaker of the selected line</span><span><kbd>Shift</kbd>+click select lines</span>` : ""}<span><kbd>N</kbd> <kbd>P</kbd> next / previous to check</span>${RV.vf ? `<span><kbd>A</kbd> A/B: original, then dub</span>` : ""}<span><kbd>Z</kbd> zoom</span>
+        ${d.editable ? `<span><kbd>C</kbd> <kbd>V</kbd> reviewed part starts / ends here</span><span><kbd>X</kbd> undo the last reviewed part · <kbd>Shift</kbd>+<kbd>X</kbd> unlock from here on</span><span><kbd>1</kbd>–<kbd>9</kbd> speaker of the selected line</span><span><kbd>Shift</kbd>+click select lines</span>` : ""}<span><kbd>N</kbd> <kbd>P</kbd> next / previous to check</span>${RV.vf ? `<span><kbd>A</kbd> A/B: original, then dub</span>` : ""}<span><kbd>Z</kbd> zoom</span>
       </div>
     </div>
   </div>`;
@@ -1512,7 +1539,7 @@ function rvInspector() {
         <span class="lab">Lines</span><span>${n} spoken line${n === 1 ? "" : "s"}</span></div>
       <p class="muted small" style="margin:8px 0 0">Nothing in it can be changed here, and its lines aren't voiced again.
         ${RV.data.redub ? "<b>Redub with these changes</b> keeps its English and voices as they are in this dub; only the rest is dubbed again." : "It's dubbed as you left it."}</p>
-      ${RV.data.editable ? `<div class="row" style="margin-top:8px"><button data-unlock="${lock.start}">Unlock</button></div>` : ""}`;
+      ${RV.data.editable ? `<div class="row" style="margin-top:8px">${rvUnlockButtons(lock)}</div>` : ""}`;
     rvWireUnlock(box);
     return;
   }
@@ -2177,7 +2204,7 @@ document.addEventListener("keydown", (ev) => {
   else if (k === "p" || k === "P") rvStepFlag(-1);
   else if ((k === "c" || k === "C") && ed) rvLockStart();
   else if ((k === "v" || k === "V") && ed) { if (ev.shiftKey) rvLockStart(); else rvLockHere(); }
-  else if ((k === "x" || k === "X") && ed) rvUndoLock();
+  else if ((k === "x" || k === "X") && ed) { if (ev.shiftKey) rvUnlockPart(null, "from"); else rvUndoLock(); }
   else if (k === "z" || k === "Z") {
     const span = RV.view[1] - RV.view[0], d = RV.data.duration;
     const next = span >= d - 1 ? 240 : span > 60 ? 30 : "all";

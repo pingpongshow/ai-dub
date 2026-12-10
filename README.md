@@ -266,7 +266,7 @@ Then press **Start dubbing**. Openings and endings marked here can apply to
 every episode of the show.
 
 Keys: Space play/pause · ←/→ seek 1 s (Shift: 5 s) · K keep · D dub · S song
-· N/P next/previous flag · I/O song start/end · C reviewed part starts here · V reviewed to here · X undo the last reviewed part · Z zoom ·
+· N/P next/previous flag · I/O song start/end · C reviewed part starts here · V reviewed to here · X undo the last reviewed part · Shift+X unlock from here on · Z zoom ·
 Delete removes a region.
 
 **Marking parts reviewed.** As you work through a title, press **✓ Reviewed to
@@ -282,7 +282,9 @@ yellow there, on the strip under it and in the subtitle list, so it's easy to
 find when you come back. Pressed V by mistake? **↶ Undo** (X) opens again just
 the stretch that press added (a part it joined onto stays reviewed), and puts
 back the start you set and any lines it took off the Redo list; press it again
-for the press before. A reviewed part is locked:
+for the press before. For a part marked in an earlier visit, put the playhead
+inside it and use **Unlock from here on** (Shift+X) or **Unlock up to here**:
+only that side opens again, cut at the line that's playing. A reviewed part is locked:
 
 - nothing in it can be changed (songs, subtitles, speakers, English), and its
   lines can't be put on the Redo list;
