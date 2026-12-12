@@ -44,6 +44,9 @@ def load(path: Path) -> bool:
         pron = " ".join(re.sub(r"\d", "", p) for p in parts[1:])
         if pron not in LEXICON.setdefault(word, []):
             LEXICON[word].append(pron)
+    for word, prons in HEARD_AS.items():
+        if word in LEXICON:
+            LEXICON[word] += [p for p in prons if p not in LEXICON[word]]
     return bool(LEXICON)
 
 
@@ -202,6 +205,40 @@ def respell(word: str) -> str | None:
         chunks[-1].append(p)
     out = " ".join("".join(SPELL[p] for p in c) for c in chunks)
     return out if skeleton(out) != skeleton(word) else None
+
+
+# Words an English voice reads wrongly although the dictionary knows their spelling: "sake", the
+# drink, came out as the "sake" of "for my sake", in every title. What is sent to the voice is
+# spelled as it sounds; the English, the subtitles and the check keep the word.
+SAY_AS = {"sake": "sah keh"}
+# ... and how such a word may be heard back, besides its own spelling.
+HEARD_AS = {"sake": ["S AA K EY", "S AA K IY", "S AA K EH"]}
+# "for my sake", "for old times' sake", "for the sake of it": not the drink.
+OTHER_SAKE = re.compile(
+    r"\bsake(?=\s+of\b)"
+    r"|\bfor\s+(?:my|your|his|her|its|our|their|whose|goodness|heaven|old\s+times|(?:[\w-]+\s+){0,2}[\w-]+['’]s?)"
+    r"\s+(?:(?:own|dear|sweet|bloody|fucking|damn|very)\s+)?sake\b"
+    r"|\b(?:god|christ|pete|heaven|fuck)['’]?s?\s+sake\b", re.I)
+
+
+def say_as(text: str, table: dict[str, str] | None = None) -> str:
+    """The text with words said another way than they're spelled written as they sound
+    ("Another sake?": "Another sah keh?"). `table`: the user's own list (Settings), which wins
+    over SAY_AS; an empty entry leaves a word as it is."""
+    table = {**SAY_AS, **{str(k).strip().lower(): str(v or "").strip() for k, v in (table or {}).items() if str(k).strip()}}
+    table = {k: v for k, v in table.items() if v and v.lower() != k}
+    if not table:
+        return text
+    skip = {m.end() - 4 for m in OTHER_SAKE.finditer(text)}
+
+    def one(m: re.Match) -> str:
+        w = m.group(0)
+        if m.start() in skip:
+            return w
+        v = table[w.lower()]
+        return v[0].upper() + v[1:] if w[0].isupper() else v
+    words = "|".join(re.escape(k) for k in sorted(table, key=len, reverse=True))
+    return re.sub(rf"(?<![\w'’-])(?:{words})(?![\w-])", one, text, flags=re.I)
 
 
 def near(a: str, b: str) -> bool:

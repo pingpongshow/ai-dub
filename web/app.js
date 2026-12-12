@@ -1193,6 +1193,12 @@ async function pageSettings() {
         so you can check them before anything is translated or voiced. Each show (on its page) and each episode (when you add it) can choose differently.</p>
       <div class="row" style="margin-top:10px"><select id="revMode"><option value="off">Off: never stop</option><option value="unsure">When unsure: stop only if something needs a look</option>
         <option value="always">Always: stop for every episode</option></select></div></div>
+    <div class="panel"><h3>Pronunciation</h3>
+      <p class="small muted">Words the voice says wrongly, in every title. Write each as it sounds, one per line: <code>word = how it sounds</code>.
+        Only the voice changes: the English and the subtitles keep the word. Lines already dubbed change when you redo them.</p>
+      <textarea id="sayAs" rows="4" placeholder="gyoza = gyoh zah" style="width:min(460px,100%);margin-top:10px"></textarea>
+      <p class="small muted">“sake” (the drink, not “for my sake”) is built in.</p>
+      <div class="row"><button class="primary" id="saySave">Save pronunciations</button></div></div>
     <div class="section-head"><h2>Subtitles</h2><span class="faint small">Where Ai Dub looks for English subtitles besides the episode's own</span></div>
     <div class="panel"><h3>Bazarr</h3>
       <p class="small muted">Ai Dub can ask Bazarr for English subtitles it doesn't find next to the episode.</p>
@@ -1219,6 +1225,15 @@ async function pageSettings() {
     const o = s.overrides || {};
     o.review = { ...(o.review || {}), mode: $("#revMode").value };
     try { toast((await api("/settings", { body: { overrides: o } })).note || "Saved"); } catch (e) { fail(e); }
+  };
+  $("#sayAs").value = Object.entries(((s.overrides || {}).speak || {}).say_as || {}).map(([a, b]) => `${a} = ${b}`).join("\n");
+  $("#saySave").onclick = async () => {
+    const rows = $("#sayAs").value.split("\n").map((l) => l.trim()).filter(Boolean);
+    const bad = rows.find((l) => !/^[^=]+=/.test(l));
+    if (bad) return toast(`“${bad}” needs an = between the word and how it sounds`, true);
+    const o = s.overrides || {};
+    o.speak = { ...(o.speak || {}), say_as: Object.fromEntries(rows.map((l) => [l.slice(0, l.indexOf("=")).trim().toLowerCase(), l.slice(l.indexOf("=") + 1).trim()])) };
+    try { await api("/settings", { body: { overrides: o } }); toast("Saved: used for every line voiced from now on"); } catch (e) { fail(e); }
   };
   $("#bztest").onclick = async () => {
     const res = $("#bzres");

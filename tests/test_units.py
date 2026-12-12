@@ -2109,7 +2109,7 @@ def test_surrounds_are_separated_only_when_the_speech_reaches_them():
 
 def test_pieces_of_a_spoken_sentence_are_not_voiced_as_the_whole_of_it_twice():
     from aidub import translate as T
-    job = type("J", (), {"qc": {}, "log": lambda s, m: None})()
+    job = type("J", (), {"qc": {}, "log": lambda s, m: None, "get": lambda s, k, d=None: d})()
     a = L.Line(1, 0.0, 1.0, source_text="ケンはそのことを", text_origin="asr", en="Ken wanted to explain that properly.", character="A")
     b = L.Line(2, 2.0, 3.0, source_text="きちんと説明したかった", text_origin="asr", en="He wanted to explain it properly.", character="A")
     c = L.Line(3, 3.5, 4.0, source_text="おはようございます", text_origin="asr", en="Good morning to you all.", character="A")
@@ -2118,6 +2118,36 @@ def test_pieces_of_a_spoken_sentence_are_not_voiced_as_the_whole_of_it_twice():
     out = T.said_once(job, [a, b, c, d, e])
     assert [l.id for l in out] == [1, 3, 4, 5] and out[0].end == 3.0 and out[0].en.startswith("Ken wanted")
     assert "きちんと" in out[0].source_text and job.qc["repeats_merged"] == 1
+
+
+def test_a_line_the_film_says_twice_with_a_subtitle_each_stays_two_lines():
+    # Midnight Diner 2, 48:21: "Mom..." and "Mom!" became one line, shown under both subtitles.
+    from aidub import translate as T
+
+    def lines(how, refs):
+        return [L.Line(1, 2901.75, 2901.99, source_text="母ちゃん", text_origin="asr", en="Mom...", en_from=how, english_ref=refs[0], character="A"),
+                L.Line(2, 2903.48, 2903.88, source_text="おはようございます", text_origin="asr", en="Mom!", en_from=how, english_ref=refs[1], character="A")]
+
+    def run(lead, how, refs):
+        job = type("J", (), {"qc": {}, "log": lambda s, m: None, "get": lambda s, k, d=None: lead if k == "translate_lead" else d})()
+        return [l.en for l in T.said_once(job, lines(how, refs))]
+    assert run("subtitle_verbatim", "script", ("Mom...", "Mom!")) == ["Mom...", "Mom!"]
+    assert run("subtitle_script", "script", ("Mom...", "Mom!")) == ["Mom...", "Mom!"]
+    assert len(run("subtitle_script", "script", ("Mom!", "Mom!"))) == 1       # one subtitle over both: said once
+    assert len(run("audio", "", ("", ""))) == 1                               # two translations of one sentence
+
+
+def test_sake_is_said_as_the_drink_and_other_words_as_the_user_wrote():
+    from aidub import pronounce as P
+    said = P.SAY_AS["sake"]
+    assert P.say_as("Master, another sake?") == f"Master, another {said}?"
+    assert P.say_as("Sake and beer.").lower() == f"{said} and beer."
+    for text in ("For my sake!", "For God's sake, stop.", "for the sake of it", "For old times' sake.", "for goodness sake",
+                 "for the children's sake", "For your own sake, go.", "Oh, for heaven's sake"):
+        assert P.say_as(text) == text
+    assert P.say_as("Drink sake, for my sake.") == f"Drink {said}, for my sake."
+    assert P.say_as("Gyoza, sake and a sakes-sake", {"Gyoza": "gyoh zah", "sake": "saki"}) == "Gyoh zah, saki and a sakes-sake"
+    assert P.say_as("Another sake?", {"sake": ""}) == "Another sake?"
 
 
 def test_the_voice_filter_tames_harsh_moments_and_leaves_the_rest():

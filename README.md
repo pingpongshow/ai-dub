@@ -333,6 +333,14 @@ Check tab, or any line on the Subtitles tab or the timeline.
   that way instead of copying the original line's delivery (how strongly:
   `speak.tone_strength`). "The original's tone" just gives it a new take. The
   choice is kept for a later redub of the whole episode.
+- **Dub it** and **Keep original** (D and K) put a line on the Redo list, or take
+  it out: also one kept in the original, one you took out before, and one where
+  nothing was heard but a subtitle has words.
+- One line said under two subtitles shows on one of their rows; the other points
+  to it.
+- A word said wrongly everywhere goes under **Settings → Pronunciation**
+  (`gyoza = gyoh zah`): only the voice changes, the subtitles keep the word.
+  "sake" (the drink) is built in. Redo the lines already dubbed.
 - **Try the other voice** voices it from its own clip instead of the speaker's
   usual voice, or the other way round.
 - The speaker's name opens the list of speakers, each with their voice clip to

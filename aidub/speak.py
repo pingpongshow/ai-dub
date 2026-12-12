@@ -458,6 +458,16 @@ def spoken(text: str) -> str:
     return _past_cleanup(said_as(text))
 
 
+def _own_sayings(job: Job) -> dict[str, str]:
+    """The user's pronunciations (Settings), as saved now: no restart needed."""
+    try:
+        own = (job.cfg.user_overrides().get("speak") or {}).get("say_as")
+    except Exception:  # (a settings file being written, or a job without one)
+        own = None
+    own = job.cfg.get("speak.say_as") if own is None else own
+    return own if isinstance(own, dict) else {}
+
+
 def _digits_said(m: re.Match) -> str:
     if m.group(1):  # 7:00, 7:30
         hour, minute = int(m.group(1)), int(m.group(2))
@@ -498,7 +508,7 @@ def _requests(job: Job, ln: L.Line, text: str, takes: int, tag: str, dlg, sr, fa
         if ln.voice_note.startswith("house voice"):
             raise RuntimeError(f"line {ln.id}: its house voice {ln.voice} is gone (recast while this job ran?)")
         ref = str(orig)
-    req_base = {"text": spoken(text), "speaker_ref": ref}
+    req_base = {"text": spoken(pronounce.say_as(text, _own_sayings(job))), "speaker_ref": ref}
     if ln.voice_note.startswith("house voice") and ref == ln.voice:
         req_base["speaker_text"] = house.sample_text(job, ref)  # the words the voice file says
     tone = tone_vector(ln.tone, float(job.cfg.get("speak.tone_strength") or 0.75))

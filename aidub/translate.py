@@ -1336,14 +1336,23 @@ def said_once(job: Job, lines: list[L.Line]) -> list[L.Line]:
     """Two pieces of one spoken sentence, translated apart, can each come back as the whole of it
     (ケンはそのことを / きちんと説明したかった: "Ken wanted to explain that properly." / "He wanted
     to explain it properly."). The fuller one stays and takes the time of both. For lines from the
-    speech: subtitled ones get this in subtitles/translated.py. A line the film itself repeats stays."""
+    speech: subtitled ones get this in subtitles/translated.py. A line the film itself repeats stays,
+    and so do two lines with a subtitle each: "Mom..." and "Mom!" became one line said under both."""
     from difflib import SequenceMatcher
 
     from .subtitles.translated import NEIGHBOUR_S, _repeats
+    word_for_word = job.get("translate_lead") == VERBATIM_LEAD
+
+    def subtitled_apart(a: L.Line, b: L.Line) -> bool:
+        return (a.en_from in ("script", "subtitle") and b.en_from in ("script", "subtitle")
+                and (word_for_word or bool(a.english_ref and b.english_ref and a.english_ref != b.english_ref)))
     out: list[L.Line] = []
     merged = 0
     for ln in sorted(lines, key=lambda l: l.start):
         p = out[-1] if out else None
+        if p is not None and subtitled_apart(p, ln):
+            out.append(ln)
+            continue
         if (p is not None and p.kind == L.SPEECH and ln.kind == L.SPEECH and p.en and ln.en
                 and p.text_origin == "asr" and ln.text_origin == "asr" and p.character == ln.character
                 and not p.fallback and not ln.fallback and p.en_from not in OWN and ln.en_from not in OWN
