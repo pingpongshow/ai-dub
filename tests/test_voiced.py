@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from aidub import lines as L
 from aidub import voiced as V
@@ -102,3 +103,29 @@ def test_a_line_on_a_murmur_takes_the_loud_voice_under_its_subtitle():
     db[208:240] = -38.0
     lines = [_line(1, 3.235, 3.795, "よっ"), _line(2, 4.8, 5.8, "はい")]
     assert V.retime(FakeJob(), lines, V.Voice(on, 0.01, db), cues=[(1.72, 3.8)]) == 0
+
+
+def test_a_line_that_only_touches_a_subtitle_does_not_make_it_shared():
+    # Midnight Diner 2, 4:29: the line before ran 0.3 s into the subtitle, so the next line kept
+    # its 1.6 s of the 4.2 s said there, and the rest played in Japanese.
+    v = _voice([(1.0, 3.0), (4.5, 7.0), (7.4, 9.0)])
+    lines = [_line(1, 1.0, 4.6, "ダメなこと自分で分かってたみたいで"), _line(2, 7.42, 9.0, "きちんとたたんであった")]
+    cues = [(0.9, 4.3), (4.3, 9.6)]
+    assert V.retime(FakeJob(), lines, v, cues=cues, keep={2}) == 0  # a reviewed line stays as it was heard
+    assert V.retime(FakeJob(), lines, v, cues=cues) == 1
+    assert lines[1].start < 4.7 and lines[1].end == 9.0
+
+
+def test_the_rest_of_what_a_subtitle_says_does_not_play_in_the_original():
+    # A second or more left out: the line is timed from all of its voice, though it covers over half.
+    v = _voice([(4.6, 5.4), (5.9, 6.9), (7.4, 9.0)])
+    lines = [_line(1, 1.0, 4.5, "みたいで"), _line(2, 7.4, 9.0, "きちんとたたんであった")]
+    assert V.left_over(None, lines, [lines[1]], v, cues=[(4.4, 9.6)]) == [
+        pytest.approx((4.6, 5.4), abs=0.02), pytest.approx((5.9, 6.9), abs=0.02)]
+    assert V.retime(FakeJob(), lines, v, cues=[(4.4, 9.6)]) == 1
+    assert (lines[1].start, lines[1].end) == pytest.approx((4.6, 9.0), abs=0.02)
+    # Less than that: its times hold, and the scrap is muted. Another line's voice never is.
+    v = _voice([(1.0, 3.0), (3.5, 4.1), (4.6, 5.0)])
+    lines = [_line(1, 1.0, 3.0, "三回目だよ今日"), _line(2, 4.6, 5.0, "うん", kind=L.WORDLESS)]
+    assert V.retime(FakeJob(), lines, v, cues=[(0.9, 5.2)]) == 0
+    assert V.left_over(None, lines, lines[:1], v, cues=[(0.9, 5.2)]) == [pytest.approx((3.5, 4.1), abs=0.02)]

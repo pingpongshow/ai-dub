@@ -268,13 +268,13 @@ function vfActionHtml(lid) {
     return `<div class="row" style="gap:6px"><button class="sm" data-vo="${lid}" title="Voice this line again with the same words: fresh takes, the best one is kept">↻ Voice again</button>
       <button class="sm" data-vv="${lid}" title="Voice it again with the other voice: from this line's own clip, or in the character's usual voice">Try the other voice</button>
       <button class="sm ghost" data-vw="${lid}" title="Change the English, then voice it again">Change words…</button>
-      <button class="sm ghost" data-vrm="${lid}" title="Take this line out of the dub: the original plays here and nothing is voiced">Don't dub this line</button>
+      <button class="sm ghost" data-vrm="${lid}" title="No English and no original voice here: nobody speaks. The music and the effects stay">✕ Remove this line</button>
       ${VF.speakers.length ? `<button class="sm ghost" data-vp="${lid}" title="Whose voice this line has: hear each speaker, give it to the right one, or make this line their voice">Voice…</button>`
         : `<a class="button sm ghost" href="#review/${VF.id}/${lid}" title="Give the line to another speaker on the review page">Other speaker…</a>`}</div>
       ${VF.voiceOpen === lid ? vfVoicePanel(lid) : ""}`;
   }
   if (r.remove) {
-    return `<div class="vf-marked"><span class="chip plain">✕ Taken out of the dub when you press the button above: the original plays here</span>
+    return `<div class="vf-marked"><span class="chip plain">✕ Removed when you press the button above: nobody speaks here</span>
       <div class="row" style="gap:6px"><button class="sm ghost" data-vx="${lid}">Undo</button></div></div>`;
   }
   const as = r.character ? vfSpeakerName(r.character) : "";

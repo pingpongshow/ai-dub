@@ -474,22 +474,26 @@ class Service:
         dec = review.load_decisions(work)
         for lid, ch in changes.items():
             mine = dec.setdefault("lines", {}).setdefault(str(lid), {})
-            if ch.get("remove"):
-                mine.pop("en", None)
-                mine["remove"] = True
-                continue
             mine.pop("remove", None)
+            mine.pop("keep", None)
+            if ch.get("remove") or ch.get("keep"):
+                mine.pop("en", None)
+                mine["remove" if ch.get("remove") else "keep"] = True
+                continue
             mine.update({k: v for k, v in ch.items() if k in ("en", "character", "tone") and v})
         review.save_decisions(work, {**dec, "started": True})
         verify.put_back(self.store, jid)
-        done = review.reset_for_lines(work, Path(j["path"]), changes, self.profiles.get(j["profile"]), dec.get("lines", {}))
+        done = review.reset_for_lines(work, Path(j["path"]), changes, self.profiles.get(j["profile"]), dec.get("lines", {}),
+                                      job=Job(self.cfg, jid, Path(j["path"]), None, j.get("options") or {}))
         out = sum(1 for k, ch in changes.items() if ch.get("remove") and int(k) not in done)
+        kept = sum(1 for k, ch in changes.items() if ch.get("keep") and not ch.get("remove") and int(k) not in done)
         rec["verify"] = ""
         self.store.update(jid, record=rec, finished=None, progress=0)
         self.store.requeue_front(jid)
         msg = "; ".join(x for x in (
-            f"voicing {len(done)} line{'s' if len(done) != 1 else ''} again" if done or not out else "",
-            f"taking {out} line{'s' if out != 1 else ''} out of the dub" if out else ""))
+            f"voicing {len(done)} line{'s' if len(done) != 1 else ''} again" if done or not (out or kept) else "",
+            f"taking {out} line{'s' if out != 1 else ''} out of the dub" if out else "",
+            f"leaving {kept} line{'s' if kept != 1 else ''} in the original" if kept else ""))
         self.store.update(jid, message=msg)
         self._wake.set()
         return f"the original is back; {msg}, then the dub is put together again"

@@ -21,6 +21,7 @@ from . import fit as F
 from . import lines as L
 from . import media
 from . import polish as P
+from . import review
 from . import voiced as V
 from .fit import free_timing, pace, sync_timing
 from .job import Job
@@ -127,9 +128,13 @@ def even_levels(starts: list[float], levels: list[float], spread: float, around_
     return out
 
 
-def between_lines(n: int, lines: list[L.Line], before: float = 0.15, after: float = 0.35) -> np.ndarray:
-    """True where no line is speaking or dying away."""
+def between_lines(n: int, lines: list[L.Line], before: float = 0.15, after: float = 0.35,
+                  voice: "V.Voice | None" = None) -> np.ndarray:
+    """True where no line is speaking or dying away, nor (with `voice`) anyone no line covers."""
     free = np.ones(n, dtype=bool)
+    if voice is not None:
+        for a, b in voice.runs(0.0, n / SR):
+            free[max(0, int((a - before) * SR)): max(0, int((b + before) * SR))] = False
     for ln in lines:
         free[max(0, int((ln.start - before) * SR)): max(0, int((ln.end + after) * SR))] = False
     return free
@@ -190,6 +195,11 @@ def room_tone(dlg: np.ndarray, g: np.ndarray, free: np.ndarray, grain_s: float =
     return out
 
 
+def muted_lines(lines: list[L.Line]) -> list[L.Line]:
+    """Lines the user removed: no English, and the original voice is taken out too."""
+    return [ln for ln in lines if ln.kept_why == review.REMOVED]
+
+
 def soft_limit(x: np.ndarray, ceiling_db: float = -1.0) -> np.ndarray:
     c = 10 ** (ceiling_db / 20)
     over = np.abs(x) > c * 0.9
@@ -207,7 +217,8 @@ def start_floors(job: Job, lines: list[L.Line], dubbed: list[L.Line]) -> list[fl
     start in the shot before), nor over a line left in the original."""
     cuts = sorted((job.get("scenes") or {}).get("cuts", []))
     dub_ids = {l.id for l in dubbed}
-    kept = sorted(l.end for l in lines if l.id not in dub_ids and l.kind in (L.SPEECH, L.ENGLISH, L.WORDLESS, L.SONG))
+    kept = sorted(l.end for l in lines if l.id not in dub_ids and l.kept_why != review.REMOVED
+                  and l.kind in (L.SPEECH, L.ENGLISH, L.WORDLESS, L.SONG))
     out = []
     for ln in dubbed:
         k = bisect.bisect_right(cuts, ln.start + 0.05) - 1
@@ -259,7 +270,10 @@ def duck_span(x: np.ndarray, a: int, b: int, gain: float, ramp: int) -> None:
 def run(job: Job) -> None:
     lines = L.load(job.path("lines.json"))
     voice = V.Voice.load(job, lines)
-    V.retime(job, lines, voice)  # (done before voicing too; here for jobs voiced before it)
+    # (done before voicing too; here for jobs voiced before it. A reviewed part stays as you heard it.)
+    locks = review.load_decisions(job.work).get("locked") or []
+    shut = {ln.id for ln in lines if review.is_locked(ln, locks)}
+    V.retime(job, lines, voice, keep=shut)
     stems = json.loads(job.path("audio", "stems.json").read_text())
     src, src_sr = media.read_wav(job.path("audio", "source.wav"))
     n_ch = src.shape[1]
@@ -317,7 +331,8 @@ def run(job: Job) -> None:
     # Lines left in the original (short reactions, songs, lines with no usable take) stay
     # audible even where a dub runs on over them; only the dubbed lines' own speech is muted.
     dub_ids = {l.id for l in dubbed}
-    kept = [(l.start, l.end) for l in lines if l.id not in dub_ids]
+    silent = muted_lines(lines)
+    kept = [(l.start, l.end) for l in lines if l.id not in dub_ids and l.kept_why != review.REMOVED]
     own = [(l.start, l.end) for l in dubbed]
     over_kept = placed = 0
     where: dict[int, tuple[int, int]] = {}  # samples each dubbed line plays over
@@ -386,6 +401,11 @@ def run(job: Job) -> None:
             over_kept += bool(holes)
             spans.extend(outside(run_on, outside_all(holes, own)))
 
+    for a, b in V.left_over(job, lines, [ln for ln in dubbed if ln.id not in shut], voice):
+        spans.append((a - 0.04, b + 0.04))
+    for a, b in V.extents(job, lines, silent, voice).values():  # removed by you: nobody speaks here
+        spans.append((a - 0.04, b + 0.04))
+
     g = keep_gain(total, spans, ramp_s=0.03)[:, None]
     duck = 10 ** (-abs(float(cfg.get("mix.extra_duck_db", 0.0))) / 20)
     duck_env = np.where(g < 1.0, duck, 1.0).astype(np.float32) if duck < 1.0 else 1.0
@@ -395,7 +415,9 @@ def run(job: Job) -> None:
              for i in where if by_id[i].fit.get("extra_duck_db")]
     bed_e = {i: 0.0 for i in where}
     dub_e = {i: 0.0 for i in where}
-    quiet = between_lines(total, lines) if cfg.get("mix.room_tone", True) else None
+    # (Voices no line covers are no background either: under a line at 46:55 of Midnight Diner 2
+    # the room tone was made of scraps of speech, as loud as the line.)
+    quiet = between_lines(total, lines, voice=voice) if cfg.get("mix.room_tone", True) else None
     # A long 5.1 film runs to tens of GB here: each stem goes as soon as it's in its channel's mix.
     for v in [*groups.values(), *([around] if around else [])]:
         mixed = v.pop("mne")

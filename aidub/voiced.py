@@ -12,6 +12,8 @@ then follows the voice as one phrase, not the misplaced words). So does a line f
 than the voice under its own subtitle: recognition sometimes hears only a scrap of what is
 said (そうそう, 0.3 s, under "That reminds me:" with 1.8 s of voice), so the time its text
 needs says nothing; 14 lines of Woman in the Dunes left most of their Japanese playing so.
+(A neighbour that only touches the subtitle doesn't make it shared: in Midnight Diner 2 the
+line before ran 0.3 s into "She'd taken down all her curtains", so 2.6 s of it stayed Japanese.)
 And so does a line put on a quiet sound under its subtitle while the loud voice there is
 left out of it: よっ ("Clear!", 84:40) got the murmur at 5081.2, and the shout at 5080.1,
 16 dB louder, played in Japanese before an English that came in a second late.
@@ -43,6 +45,9 @@ GAP_S = 0.03           # kept clear of the lines either side
 CUE_REACH_S = 0.3      # a subtitle's voice: inside its times, this far either side
 CUE_SHARE = 0.5        # a line covering under this share of the voice under its own subtitle ...
 CUE_MORE_S = 0.4       # ... and at least this much less of it, is timed from that voice
+CUE_LEFT_S = 1.0       # ... or that leaves this much of it out, however long the line is
+LEFT_MIN_S = 0.1       # voice under a line's own subtitle it still leaves out, at least this long, is muted
+CUE_TOUCH = 0.3        # a line sharing under this much of the shorter of the two isn't under a subtitle
 CUE_LOUDER_DB = 10.0   # voice under its subtitle, outside a line, this much louder than the line's own ...
 CUE_LOUDER_S = 0.2     # ... and at least this long, is the line's (it holds only a murmur)
 
@@ -153,7 +158,7 @@ def _own_cues(lines: list[L.Line], cues: list[tuple[float, float]]) -> dict[int,
     speech = [l for l in lines if l.kind == L.SPEECH]
     out = {}
     for a, b in cues:
-        on = [l for l in speech if min(b, l.end) - max(a, l.start) > 0]
+        on = [l for l in speech if min(b, l.end) - max(a, l.start) > CUE_TOUCH * min(b - a, l.duration)]
         if len(on) == 1:
             out[on[0].id] = (a, b)
     return out
@@ -179,10 +184,10 @@ def _louder_outside(voice: Voice, ln: L.Line, runs: list[tuple[float, float]]) -
 
 
 def retime(job: Job, lines: list[L.Line], voice: "Voice | None" = None,
-           cues: list[tuple[float, float]] | None = None) -> int:
+           cues: list[tuple[float, float]] | None = None, keep: set[int] = frozenset()) -> int:
     """Lines timed far too short for what they say, or for the voice under their own subtitle,
-    take their times from the voice around them."""
-    dubbed = [l for l in lines if l.dubbed and l.source_text]
+    take their times from the voice around them. `keep`: ids of lines left as they are."""
+    dubbed = [l for l in lines if l.dubbed and l.source_text and l.id not in keep]
     short = {l.id for l in dubbed if needed_s(l.source_text) >= 0.5 and l.duration < TOO_SHORT * needed_s(l.source_text)}
     own = _own_cues(lines, _cues(job) if cues is None else cues)
     todo = [l for l in dubbed if l.id in short or l.id in own]
@@ -199,7 +204,8 @@ def retime(job: Job, lines: list[L.Line], voice: "Voice | None" = None,
             a, b = own[ln.id]
             runs = voice.runs(max(floor(ln), a - CUE_REACH_S), min(ceil(ln), b + CUE_REACH_S))
             heard = sum(e - s for s, e in runs)
-            if not (ln.duration < CUE_SHARE * heard and heard - ln.duration >= CUE_MORE_S
+            left = sum(e - s for s, e in _outside(ln, runs))
+            if not (ln.duration < CUE_SHARE * heard and heard - ln.duration >= CUE_MORE_S or left >= CUE_LEFT_S
                     or _louder_outside(voice, ln, runs)):
                 runs = []
         if not runs and ln.id in short:
@@ -217,6 +223,31 @@ def retime(job: Job, lines: list[L.Line], voice: "Voice | None" = None,
     if moved:
         job.qc["lines_retimed_by_voice"] = moved
     return moved
+
+
+def _outside(ln: L.Line, runs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The parts of `runs` before and after a line."""
+    cut = [(s, min(e, ln.start)) for s, e in runs] + [(max(s, ln.end), e) for s, e in runs]
+    return [(s, e) for s, e in cut if e - s > 1e-6]
+
+
+def left_over(job: Job, lines: list[L.Line], dubbed: list[L.Line], voice: "Voice | None" = None,
+              cues: list[tuple[float, float]] | None = None) -> list[tuple[float, float]]:
+    """The original voice under a dubbed line's own subtitle that neither it nor any other line
+    covers: the English already says it, so it is muted. 20 lines of Midnight Diner 2 had 0.4 s
+    or more of Japanese left beside them."""
+    voice = voice or Voice.load(job, lines)
+    if voice is None:
+        return []
+    own = _own_cues(lines, _cues(job) if cues is None else cues)
+    floor, ceil = _neighbours(lines)
+    out = []
+    for ln in dubbed:
+        if ln.id in own:
+            a, b = own[ln.id]
+            runs = voice.runs(max(floor(ln), a), min(ceil(ln), b))
+            out += [(s, e) for s, e in _outside(ln, runs) if e - s >= LEFT_MIN_S]
+    return out
 
 
 def extents(job: Job, lines: list[L.Line], dubbed: list[L.Line],

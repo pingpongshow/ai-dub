@@ -445,6 +445,15 @@ def _orig_clip(job: Job, ln: L.Line, dlg: np.ndarray, sr: int) -> Path:
     return p
 
 
+def _clip_at(job: Job, ln: L.Line, dlg: np.ndarray, sr: int) -> Path:
+    """The stretch of the original this line is cloned from, when that is another line's."""
+    a, b = float(ln.voice_at[0]), float(ln.voice_at[1])
+    p = _line_dir(job, ln) / f"ref-{a:.2f}.wav"
+    if not p.exists():
+        media.write_wav(p, dlg[int(max(0, a - 0.05) * sr): int((b + 0.05) * sr)], sr)
+    return p
+
+
 COUNT = re.compile(r"[\d\s.,:!?…-]+")
 DIGITS = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)|(\d+)")
 
@@ -507,7 +516,7 @@ def _requests(job: Job, ln: L.Line, text: str, takes: int, tag: str, dlg, sr, fa
     if not ref:
         if ln.voice_note.startswith("house voice"):
             raise RuntimeError(f"line {ln.id}: its house voice {ln.voice} is gone (recast while this job ran?)")
-        ref = str(orig)
+        ref = str(_clip_at(job, ln, dlg, sr) if ln.voice_at else orig)
     req_base = {"text": spoken(pronounce.say_as(text, _own_sayings(job))), "speaker_ref": ref}
     if ln.voice_note.startswith("house voice") and ref == ln.voice:
         req_base["speaker_text"] = house.sample_text(job, ref)  # the words the voice file says
@@ -757,7 +766,9 @@ def score_files(job: Job, items: list[tuple[L.Line, str, str]],
                           "missed": [] if sounds else missed_words(text, r.get("text", ""), names), "words": len(ws),
                           "interjection": (len(ws) == 1 and len(ws[0]) <= 4) or bool(ws) and all(x in INTERJECTIONS for x in ws),
                           "seconds": round(media.duration(p), 2), "own_ref": not ln.voice,
-                          "not_character": "didn't match" in ln.voice_note}
+                          "not_character": "didn't match" in ln.voice_note or bool(ln.voice_at)}
+                out[p]["dragged"] = dragged(text, out[p]["seconds"], ln.duration)
+                out[p]["name_alike"] = name_alike(text, r.get("text", ""), out[p]["missed"])
             job.status(f"back-check {min(i + batch, len(items))}/{len(items)}",
                        progress=0.5 * min(1.0, (i + batch) / len(items)))
     genders: dict[str, dict] = {}
@@ -828,13 +839,41 @@ def short_text(text: str) -> bool:
     return len(_words(text)) <= 2
 
 
+DRAG_RATIO = 2.5   # a take this many times as long as its words need ...
+DRAG_ORIGINAL = 1.3  # ... and this much longer than the original line, is groaned, not spoken
+
+
+def dragged(text: str, seconds: float, original: float) -> bool:
+    """The voice model drew the words out, with breaths and noises between and after them. The
+    back-check still hears the words: "So that's him..." (Midnight Diner 2, 89:35) took 3.1 s,
+    and to a listener it wasn't words."""
+    pauses = max(0, len(re.findall(r"[.!?,;:…—]+", text)) - 1)
+    need = max(1, sum(len(re.findall(r"[aeiouy]+", w, re.I)) or 1 for w in _words(text))) / 5.0 + 0.3 + 0.3 * pauses
+    return seconds > DRAG_RATIO * need and seconds > DRAG_ORIGINAL * original
+
+
+NAME_ALIKE = 0.75
+
+
+def name_alike(text: str, heard: str, missed: list[str]) -> bool:
+    """A line with a name in it, heard as nearly the same letters: recognition can't spell the
+    name ("It's Carven Ma Griffe." as "It's Carvin McGriff."), and every other word was right.
+    Every take of that line failed, so it stayed in Japanese."""
+    from difflib import SequenceMatcher
+    if missed or not re.search(r"[\w,'’]\s+[\"“']?[A-Z][a-z]", text):
+        return False
+    a, b = ("".join(re.findall(r"[a-z0-9]", t.lower())) for t in (text, heard))
+    return len(a) >= 6 and SequenceMatcher(None, a, b, autojunk=False).ratio() >= NAME_ALIKE
+
+
 def _rescue(s: dict, cfg) -> bool:
     """No take passed, but this one is nearly right: at most one key word unclear and
     the rest heard back ("Dammit" heard as "Damn it" failed both takes and left the
     line in Japanese). Nearly right English beats keeping the original, in a doubtful voice
     too ("Be my guest." at likeness 0.04): a burst of Japanese stands out far more to a viewer
     (recognition can't spell "peep-oo-pee-oo" or "Tanabe"), and it is flagged for a listen."""
-    return s.get("wer", 1) <= float(cfg.get("speak.rescue_wer", 0.35)) and len(s.get("missed", [])) <= 1 \
+    return (s.get("wer", 1) <= float(cfg.get("speak.rescue_wer", 0.35)) or bool(s.get("name_alike"))) \
+        and len(s.get("missed", [])) <= 1 \
         and (not s.get("wrong_gender") or s.get("wer", 1) <= CLEAR_WER)  # every word right beats the original
 
 
@@ -848,10 +887,12 @@ def _passes(s: dict, cfg) -> bool:
         return True  # chosen by _rescue when no take passed
     if s.get("wrong_gender"):
         return False  # a man's line said in a woman's voice (or the other way), whatever the likeness
+    if s.get("dragged"):
+        return False  # (used after all, flagged, when no retake is better: _rescue)
     max_wer = float(cfg.get("speak.max_wer", 0.35))
     if s.get("interjection"):
         max_wer = max(max_wer, 0.7)
-    if s.get("wer", 1) > max_wer:
+    if s.get("wer", 1) > max_wer and not s.get("name_alike"):
         return False
     # Every key word of a short line must come out right; a longer line may slip on one.
     if len(s.get("missed", [])) > (0 if s.get("words", 0) <= int(cfg.get("speak.strict_words_max", 12)) else 1):
@@ -896,8 +937,36 @@ def _verdict(mine: dict[str, dict], cfg) -> tuple[str, str]:
         return max(passing, key=lambda p: mine[p].get("score", 0)), "pass"
     rescue = [p for p in mine if _rescue(mine[p], cfg)]
     if rescue:
-        return max(rescue, key=lambda p: mine[p].get("score", 0)), "rescue"
+        return max(rescue, key=lambda p: (not mine[p].get("dragged"), mine[p].get("score", 0))), "rescue"
     return max(mine, key=lambda p: mine[p].get("score", 0)), "fail"
+
+
+HIGH_VOICE_ST = 19.0  # about 165 Hz, between most men's and most women's voices (pitch.Pitch's scale)
+
+
+def steady_voice(job: Job, ln: L.Line) -> tuple[str, str]:
+    """(clip, note): a clean voice for a line whose own came out groaned in every take: the
+    speaker's usual clip, else a generic one of their gender and age. Such a speaker's only clip
+    is a scrap (1 s of voice in 2.4 s, whispered), and new seeds of it groan the same."""
+    from . import voicebank
+    from .pitch import Pitch
+    prof = job.profile
+    refs = prof.refs(ln.character) if prof and ln.character else []
+    clip = str(prof.root / refs[0]["file"]) if refs else ""
+    if clip and clip != ln.voice:
+        return clip, "voice bank (its own clip came out unclear)"
+    ch = (prof.characters.get(prof.voice_source(ln.character)) if prof and ln.character else None) or {}
+    gender, age = ch.get("gender", ""), ch.get("age", "") or "adult"
+    if not gender:
+        p = Pitch.load(job)
+        st = p.median(ln.start, ln.end) if p else None
+        gender = "" if st is None else "female" if st >= HIGH_VOICE_ST else "male"
+    voices = [v for v in voicebank.generic_voices(job) if v["path"] != ln.voice]
+    fits = [v for v in voices if v.get("gender") == gender and v.get("age") == age] \
+        or [v for v in voices if v.get("gender") == gender]
+    if not gender or not fits:
+        return "", ""
+    return fits[0]["path"], f"generic voice {fits[0].get('name', '')} (its own clip came out unclear)".replace("  ", " ")
 
 
 def _retakes(job: Job, bad: list[L.Line], n: int) -> list[tuple[L.Line, str, str]]:
@@ -997,6 +1066,13 @@ def run_check(job: Job) -> None:
         for ln, _, p in items + fitted:
             if scores.get(p, {}).get("sim") is not None:
                 known.setdefault(ln.character, []).append(scores[p]["sim"])
+        for ln in bad:
+            mine = v[ln.id][0]
+            if mine and all(s.get("dragged") for s in mine.values()) and not ln.voice_note.startswith("house voice"):
+                clip, note = steady_voice(job, ln)
+                if clip:
+                    job.log(f"line {ln.id}: every take was drawn out ({ln.voice_note or 'voice bank'}); now {note}")
+                    ln.voice, ln.voice_at, ln.voice_note = clip, [], note
         new = _retakes(job, bad, n)
         if not new:
             break

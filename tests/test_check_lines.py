@@ -160,3 +160,63 @@ def test_the_check_list_puts_doubts_first_and_folds_what_asks_nothing():
     assert [m["line"] for m in dlg] == [20]                                      # credits aren't dialogue
     songs = [m for m in ms if m["kind"] == "song"]
     assert len(songs) == 1 and "(2 parts)" in songs[0]["title"]                  # 10 s apart: one row
+
+
+def test_a_line_left_in_the_original_is_not_a_line_removed():
+    ln = L.Line(id=3, start=1, end=2, kind=L.SPEECH, en="Hi.", take="t.wav")
+    assert review.choose_voice(None, ln, {"keep": True})
+    assert ln.kind == L.SONG and ln.kept_why == review.KEPT_BY_YOU and review.outcome(ln) == "kept" and not ln.take
+    assert not review.choose_voice(None, ln, {"keep": True})
+    assert review.user_english({"lines": {"3": {"en": "Hi.", "keep": True}}}) == {}
+    from aidub import mix
+    gone = L.Line(id=4, start=3, end=4, kind=L.SPEECH, en="No?")
+    review.remove_line(gone)
+    assert mix.muted_lines([ln, gone]) == [gone]  # only the removed one loses its original voice
+
+
+class _Cues:
+    qc = {}
+
+    def __init__(self, work):
+        self.work, self.profile = work, None
+
+
+def test_a_subtitle_with_no_line_can_be_dubbed(tmp_path, monkeypatch):
+    from aidub.subtitles.model import Cue
+    cues = [Cue(1.0, 2.0, "Hello."), Cue(5.0, 8.0, "He's such a good father!"), Cue(9.0, 10.0, "Bye.")]
+    monkeypatch.setattr(review, "_english_cues", lambda job: cues)
+    lines = [L.Line(id=1, start=1, end=2, kind=L.SPEECH, character="c1", speaker="S1", en="Hello."),
+             L.Line(id=2, start=3, end=5.4, kind=L.SONG),  # the song before it runs into its start
+             L.Line(id=3, start=9, end=10, kind=L.SPEECH, character="c2", speaker="S2", en="Bye.")]
+    assert [q.text for q in review.lineless(cues, lines)] == ["He's such a good father!"]
+    i = review.cue_line_id(cues[1])
+    assert i == review.CUE_LINE + 500
+    job = _Cues(tmp_path)
+    # "Dub it" on the subtitle is enough: its own words, by the nearest speaker.
+    assert review.apply(job, lines, {"regions": [], "cues": {"5.00": "dub"}, "lines": {}}) == 1
+    ln = next(x for x in lines if x.id == i)
+    assert (ln.kind, ln.en, ln.en_from, ln.character, ln.start, ln.end) == \
+        (L.SPEECH, "He's such a good father!", "user", "c2", 5.0, 8.0)
+    assert [x.start for x in lines] == sorted(x.start for x in lines)
+    assert review.user_english(review.load_decisions(tmp_path)) == {i: "He's such a good father!"}
+    assert review.lineless(cues, lines) == [] and review.add_cue_lines(job, lines, {i: "Again."}) == []
+
+
+@needs_ffmpeg
+def test_removing_a_line_silences_the_original_voice_and_keeping_it_does_not(client, cfg, media_root):
+    import numpy as np
+
+    from aidub import media
+    c, svc = client
+    jid, spoken = _dubbed(c, svc, media_root, "Mute Show - S01E01.mkv")
+    work = cfg.work / f"job-{jid}"
+    one, two = spoken[0], spoken[1]
+    res = c.post(f"/api/jobs/{jid}/lines/redo", json={"lines": {str(one["id"]): {"remove": True}, str(two["id"]): {"keep": True}}})
+    assert res.status_code == 200, res.text
+    assert "out of the dub" in res.json()["message"] and "in the original" in res.json()["message"]
+    svc.run_one(svc.store.next_queued())
+    assert svc.store.get(jid)["status"] == J.DONE, svc.store.get(jid)["message"]
+    r = c.get(f"/api/jobs/{jid}/review").json()
+    got = {x["id"]: x["outcome"] for x in r["lines"]}
+    assert got[one["id"]] == "removed" and got[two["id"]] == "kept"
+    assert r["decisions"]["lines"][str(two["id"])] == {"keep": True}

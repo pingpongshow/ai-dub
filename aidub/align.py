@@ -638,6 +638,9 @@ def merge_fragments(lines: list[L.Line], lang: str) -> list[L.Line]:
     return out
 
 
+MISSED_SUNG = 0.3  # a subtitle with this much of its time under song lines is the song's
+
+
 def missed_cues(job: Job, lines: list[L.Line], lang: str) -> list[L.Line]:
     """An English subtitle line no line carries (recognition missed a voice talking
     over another, and its words went to the neighbour's line) gets a line of its own
@@ -650,7 +653,10 @@ def missed_cues(job: Job, lines: list[L.Line], lang: str) -> list[L.Line]:
     for q in load_chosen(job, "english"):
         if q.kind != DIALOGUE or not q.text.strip() or q.text.strip() in refs:
             continue
-        if any(ln.kind == L.SONG and ln.end > q.start and ln.start < q.end for ln in lines):
+        # (Sung over. A song that only runs into its start doesn't count: "He's such a good
+        # father!" at 90:50 of Midnight Diner 2 got no line, and couldn't be dubbed at all.)
+        if sum(max(0.0, min(ln.end, q.end) - max(ln.start, q.start)) for ln in lines if ln.kind == L.SONG) \
+                >= MISSED_SUNG * (q.end - q.start):
             continue
         a, b = q.start, q.end
         for ln in sorted(lines, key=lambda l: l.start):

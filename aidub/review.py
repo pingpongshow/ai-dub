@@ -278,7 +278,7 @@ def draft_english(job: Job, lines: list[L.Line]) -> int:
 # Choices from an earlier review of the same file --------------------------------------------------
 REUSE_OVERLAP = 0.5     # an earlier line is this line when they share this much of the longer one ...
 REUSE_TEXT = 0.6        # ... and say much the same (a re-run hears a word or two differently)
-LINE_CHOICE = ("character", "en", "gender", "other_voice", "remove", "tone")
+LINE_CHOICE = ("character", "en", "gender", "keep", "other_voice", "remove", "tone")
 
 
 def _similar(a: str, b: str) -> bool:
@@ -430,6 +430,8 @@ def untouched(ln: L.Line, old: dict, new: dict, spans: list[tuple[float, float]]
 def _same_voice(ln: L.Line, p: L.Line, house: bool) -> bool:
     # (A line whose own clip came out unclear was voiced from the voice bank: it starts from its
     # own clip again here, and would end the same way.)
+    if ln.voice_at != p.voice_at:
+        return False
     return house or ln.voice == p.voice or (not ln.voice and p.voice_note.startswith("voice bank (its own clip"))
 
 
@@ -682,6 +684,59 @@ def _overlap(ln: L.Line, a: float, b: float) -> float:
 DUBBABLE = {L.SONG, L.WORDLESS, L.BACKGROUND, L.CROWD}
 
 
+# A subtitle no line carries (recognition heard nothing there) has nothing to dub, so the page
+# shows a line for it that becomes a real one once it has English. Its id comes from the
+# subtitle's time, the same in every run, and is far above any line's own.
+CUE_LINE = 10_000_000
+CUE_LINE_SHARE = 0.3  # a line sharing this much of the shorter of the two is under the subtitle
+
+
+def cue_line_id(q) -> int:
+    return CUE_LINE + int(round(q.start * 100))
+
+
+def _under(ln: L.Line, q) -> bool:
+    return min(ln.end, q.end) - max(ln.start, q.start) > CUE_LINE_SHARE * max(0.01, min(ln.duration, q.end - q.start))
+
+
+def lineless(cues: list, lines: list[L.Line]) -> list:
+    """The spoken subtitles with no line under them."""
+    from .subtitles.model import DIALOGUE
+    return [q for q in cues if q.kind == DIALOGUE and (q.text or "").strip() and q.end - q.start >= 0.2
+            and not any(_under(ln, q) for ln in lines)]
+
+
+def line_for_cue(q, lines: list[L.Line]) -> L.Line:
+    """A line for a subtitle without one: over its time, up to the spoken lines either side, by
+    whoever speaks nearest to it until you choose someone else."""
+    said = [ln for ln in lines if ln.kind == L.SPEECH]
+    a = max([q.start] + [ln.end for ln in said if ln.start < q.start < ln.end])
+    b = min([q.end] + [ln.start for ln in said if a < ln.start < q.end])
+    near = min((ln for ln in said if ln.character), key=lambda ln: max(ln.start - b, a - ln.end), default=None)
+    return L.Line(id=cue_line_id(q), start=round(a, 3), end=round(max(b, a + 0.2), 3), kind=L.BACKGROUND,
+                  text_origin="subtitle-en:review", english_ref=q.text,
+                  character=near.character if near else "", speaker=near.speaker if near else "",
+                  scene=near.scene if near else 0, loudness_db=near.loudness_db if near else -30.0)
+
+
+def add_cue_lines(job, lines: list[L.Line], wanted: dict[int, str]) -> list[L.Line]:
+    """Lines for the subtitles in `wanted` ({id: English}) that have none yet, added in place."""
+    if not wanted:
+        return []
+    have = {ln.id for ln in lines}
+    new = []
+    for q in _english_cues(job):
+        i = cue_line_id(q)
+        if i in wanted and i not in have:
+            ln = line_for_cue(q, lines)
+            ln.en, ln.en_from = wanted[i], "user"
+            new.append(ln)
+            have.add(i)
+    lines.extend(new)
+    lines.sort(key=lambda x: (x.start, x.id))
+    return new
+
+
 def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
     """Put the review's decisions into the lines (before translation). Returns how many
     lines changed. What each line was before is kept in the job record (qc
@@ -690,6 +745,19 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
     d = d if d is not None else load_decisions(job.work)
     prof = job.profile
     changed: set[int] = set()
+    # Subtitles no line carries that you gave English, or said to dub: each gets its line.
+    cues_now = {cue_key(q): q for q in _english_cues(job)}
+    wanted = {i: en for i, en in user_english(d).items() if i >= CUE_LINE}
+    bare = {cue_key(q) for q in lineless(list(cues_now.values()), lines)}
+    for key, action in (d.get("cues") or {}).items():
+        if action == "dub" and key in bare:
+            i = cue_line_id(cues_now[key])
+            choice = d.setdefault("lines", {}).setdefault(str(i), {})
+            if not choice.get("remove") and not choice.get("keep"):
+                wanted.setdefault(i, choice.setdefault("en", cues_now[key].text))
+    added = add_cue_lines(job, lines, wanted)
+    if added:
+        save_decisions(job.work, d)  # (the translate step reads their English from there)
     before = {ln.id: (ln.kind, ln.kept_why, ln.character, ln.sung, ln.music_db, ln.english_ref, ln.source_text)
               for ln in lines}
     for ln in lines:  # speakers merged on the review screen
@@ -701,7 +769,7 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
             if _overlap(ln, a, b) < 0.5:
                 continue
             if action == "keep" and ln.kind != L.SONG:
-                ln.kind, ln.kept_why, ln.decided = L.SONG, "kept by you", "keep"
+                ln.kind, ln.kept_why, ln.decided = L.SONG, KEPT_BY_YOU, "keep"
                 changed.add(ln.id)
             elif action == "dub" and ln.kind in DUBBABLE and ln.kept_why != ANIMAL_SOUND:
                 ln.kind, ln.kept_why, ln.decided, ln.fallback = L.SPEECH, "", "dub", ""
@@ -723,7 +791,7 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
             if _overlap(ln, q.start, q.end) < 0.3:
                 continue
             if action == "keep" and ln.kind != L.SONG:
-                ln.kind, ln.kept_why, ln.decided = L.SONG, "kept by you", "keep"
+                ln.kind, ln.kept_why, ln.decided = L.SONG, KEPT_BY_YOU, "keep"
                 changed.add(ln.id)
             elif action == "dub" and ln.kind in DUBBABLE and ln.kept_why != ANIMAL_SOUND:
                 ln.kind, ln.kept_why, ln.decided, ln.fallback = L.SPEECH, "", "dub", ""
@@ -731,6 +799,12 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
             elif action == "dub" and ln.kind == L.SPEECH and ln.decided != "dub":
                 ln.decided = "dub"  # a short line with no subtitle is dubbed, not kept as a sound
                 changed.add(ln.id)
+    for ln in added:
+        ln.kind, ln.decided = L.SPEECH, "dub"
+        changed.add(ln.id)
+        if prof and ln.character:
+            from .voicebank import voice_for
+            voice_for(prof, ln, lines)
     new_chars: dict[str, str] = {}
     by_id = {ln.id: ln for ln in lines}
     learn = bool(getattr(job, "cfg", None) and job.cfg.get("review.learn_speakers", True))
@@ -739,7 +813,7 @@ def apply(job, lines: list[L.Line], d: dict | None = None) -> int:
         if ln and choice.get("tone") and set_tone(ln, choice["tone"]):
             changed.add(ln.id)
         was = ln.character if ln else ""
-        if ln and prof and choose_voice(prof, ln, choice, new_chars):
+        if ln and prof and choose_voice(prof, ln, choice, new_chars, lines):
             changed.add(ln.id)
             if learn and was and ln.character != was:
                 try:
@@ -792,20 +866,34 @@ def learn_move(job, prof, ln: L.Line, was: str) -> bool:
 
 
 # The data for the page -------------------------------------------------------------------------------
-REMOVED = "removed by you"  # a line you took out of the dub: its original plays, nothing voices it
+REMOVED = "removed by you"  # a line you took out: no English, and its original voice is muted too (mix)
+KEPT_BY_YOU = "kept by you"  # a line you left in the original: the original plays
 
 
 def remove_line(ln: L.Line) -> None:
-    """Take a line out of the dub: it keeps the original, like a sound (its English stays
-    with it, so "dub it again" needs nothing typed)."""
+    """Take a line out altogether: nobody speaks there, in either language; the music and the
+    effects stay (its English stays with it, so "dub it again" needs nothing typed)."""
     ln.kind, ln.kept_why, ln.decided = L.WORDLESS, REMOVED, "keep"
     ln.fallback, ln.take, ln.take_scores, ln.fit, ln.check_note = "", "", {}, {}, ""
 
 
-def choose_voice(prof, ln: L.Line, choice: dict, new_chars: dict[str, str] | None = None) -> bool:
+def keep_line(ln: L.Line) -> None:
+    """Leave a line in the original: its own voice plays, nothing is dubbed over it."""
+    ln.kind, ln.kept_why, ln.decided = L.SONG, KEPT_BY_YOU, "keep"
+    ln.fallback, ln.take, ln.take_scores, ln.fit, ln.check_note = "", "", {}, {}, ""
+
+
+def choose_voice(prof, ln: L.Line, choice: dict, new_chars: dict[str, str] | None = None,
+                 lines: list[L.Line] = ()) -> bool:
     """The review's speaker choice for a line. True when it changed something. A line you
-    took out on the check page ("remove") stays out in a redub of the whole episode."""
+    took out ("remove") or left in the original ("keep") on the check page stays so in a
+    redub of the whole episode."""
     from . import voicebank
+    if choice.get("keep"):
+        if ln.kept_why == KEPT_BY_YOU and ln.kind == L.SONG:
+            return False
+        keep_line(ln)
+        return True
     if choice.get("remove"):
         if ln.kept_why == REMOVED:
             return False
@@ -821,10 +909,10 @@ def choose_voice(prof, ln: L.Line, choice: dict, new_chars: dict[str, str] | Non
             new_chars[name] = prof.new_character(name, gender=str(choice.get("gender", "")))
         who = new_chars[name]
     if who == "own":
-        ln.voice, ln.voice_note = "", "own line as reference (your choice)"
+        ln.voice, ln.voice_at, ln.voice_note = "", [], "own line as reference (your choice)"
     elif who in prof.characters:
         ln.character = who
-        voicebank.voice_for(prof, ln)
+        voicebank.voice_for(prof, ln, lines)
     else:
         return False
     return True
@@ -835,7 +923,7 @@ def user_english(d: dict) -> dict[int, str]:
     out = {}
     for lid, choice in (d.get("lines") or {}).items():
         text = str((choice or {}).get("en", "")).strip()
-        if text and not (choice or {}).get("remove"):
+        if text and not (choice or {}).get("remove") and not (choice or {}).get("keep"):
             out[int(lid)] = text
     return out
 
@@ -910,24 +998,30 @@ def other_voice(prof, ln: L.Line) -> None:
     """Swap a line between its own clip and its character's usual voice. By ear, nearly every
     time exactly one of the two is right (23 of 24 lines), and nothing measured says which."""
     refs = prof.refs(ln.character)
+    ln.voice_at = []
     if ln.voice or not refs:
         ln.voice, ln.voice_note = "", "own line as reference (your choice)"
     else:
         ln.voice, ln.voice_note = str(prof.root / refs[0]["file"]), "usual voice (your choice)"
 
 
-def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, saved: dict | None = None) -> list[int]:
+def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, saved: dict | None = None,
+                    job=None) -> list[int]:
     """Back to just before voicing, with every take kept but those of the lines to redo;
     their English and speaker as the user set them. The original is back at `live` by now.
     `saved`: the review's choices per line. A speaker chosen there and not yet given to the
     line is applied too: "Voice again" from the check page once re-voiced a line in the old
     speaker's voice, again and again, while the review said someone else.
-    {"remove": true} takes a line out of the dub (the original plays there; nothing is
-    voiced, but the mix after is made again). A line kept in the original (a sound, a
+    {"remove": true} takes a line out (nothing is voiced and the original is muted there),
+    {"keep": true} leaves it in the original; the mix after is made again. A subtitle with no
+    line of its own gets one from its English (add_cue_lines). A line kept in the original (a sound, a
     crowd, one you took out) is dubbed once it has English: given now, or its own from before.
     Returns the lines to voice."""
     from .pipeline import STEP_NAMES
     lines = L.load(work / "lines.json")
+    if job is not None:
+        add_cue_lines(job, lines, {int(i): str(ch["en"]).strip() for i, ch in changes.items()
+                                   if int(i) >= CUE_LINE and str(ch.get("en") or "").strip()})
     by_id = {ln.id: ln for ln in lines}
     locks = load_decisions(work).get("locked") or []
     done = []
@@ -936,8 +1030,8 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
         if not ln or is_locked(ln, locks):
             continue
         mine = (saved or {}).get(str(ln.id)) or {}
-        if ch.get("remove"):
-            remove_line(ln)
+        if ch.get("remove") or ch.get("keep"):
+            (remove_line if ch.get("remove") else keep_line)(ln)
             shutil.rmtree(work / "lines" / f"{ln.id:05d}", ignore_errors=True)
             continue
         if not ch.get("character") and mine.get("character") and mine["character"] != ln.character:
@@ -952,7 +1046,9 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
         if ch.get("tone"):
             set_tone(ln, ch["tone"])
         if prof:
-            choose_voice(prof, ln, ch)
+            if not choose_voice(prof, ln, ch, lines=lines) and ln.id >= CUE_LINE and not ln.voice:
+                from .voicebank import voice_for
+                voice_for(prof, ln, lines)  # nobody was heard there: the nearest speaker's voice
             if ch.get("other_voice"):
                 other_voice(prof, ln)
         if ln.kind != L.SPEECH:
@@ -1003,6 +1099,10 @@ def view(cfg, row: dict, prof) -> dict:
     lines = L.load(work / "lines.json")
     duration = float((job.get("ingest") or {}).get("duration", 0) or 0)
     cues = _english_cues(job)
+    # A subtitle with no line under it gets one to type English into or to dub.
+    extra = [line_for_cue(q, lines) for q in lineless(cues, lines)]
+    empty = {ln.id for ln in extra}
+    shown = sorted(lines + extra, key=lambda x: x.start)
     sub = (job.get("subtitles") or {})
     speakers = _speakers(prof, lines)
     try:
@@ -1020,8 +1120,9 @@ def view(cfg, row: dict, prof) -> dict:
                        "source": ln.source_text,
                        "sung": ln.sung, "voice_note": ln.voice_note, "kept_why": ln.kept_why, "decided": ln.decided, "tone": ln.tone, "emotion": ln.emotion,
                        "fallback": ln.fallback if redub else "", "en": ln.en if redub else "",
-                       "outcome": outcome(ln) if redub else "", "unclear": ln.check_note if redub else ""}
-                      for ln in lines],
+                       "outcome": outcome(ln) if redub else "", "unclear": ln.check_note if redub else "",
+                       **({"missing": True} if ln.id in empty else {})}
+                      for ln in shown],
             "regions": regions(lines, duration), "flags": flags, "speakers": speakers,
             "decisions": load_decisions(work), "media": media_status(work),
             "rules": (prof.data.get("rules") or {}) if prof else {}}

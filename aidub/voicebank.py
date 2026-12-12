@@ -605,11 +605,34 @@ def mixed_characters(prof: Profile, lines: list[L.Line], voices: dict[int, dict]
     return out
 
 
-def voice_for(prof: Profile, ln: L.Line) -> None:
-    """The voice for a line the review screen gave to another speaker: their voice-bank
-    clip, or the line's own audio when they have none yet."""
+NEAR_VOICE_S = 30.0    # a speaker's line this near says how they sound here ...
+NEAR_VOICE_MIN_S = 2.0  # ... when it is at least this long
+
+
+def voice_nearby(ln: L.Line, lines: list[L.Line]) -> L.Line | None:
+    """The nearest line of the same speaker, when that one is voiced from its own clip because
+    they don't sound like themselves there (narrating, on the phone). The lines you give them
+    next to it belong in that voice: at 103:43 of Midnight Diner 2 the narrator changed voice
+    mid-sentence, from his own clip to his usual conversation voice."""
+    near = [o for o in lines if o.id != ln.id and o.character == ln.character and o.kind == L.SPEECH
+            and not o.voice and not o.voice_at and "your choice" not in o.voice_note
+            and o.duration >= NEAR_VOICE_MIN_S and not o.overlap
+            and max(o.start - ln.end, ln.start - o.end) <= NEAR_VOICE_S]
+    best = min(near, key=lambda o: max(o.start - ln.end, ln.start - o.end), default=None)
+    return best if best is not None and "voice didn't match" in best.voice_note else None
+
+
+def voice_for(prof: Profile, ln: L.Line, lines: list[L.Line] = ()) -> None:
+    """The voice for a line the review screen gave to another speaker: how they sound in the
+    line next to it when that isn't their usual voice, else their voice-bank clip, or the
+    line's own audio when they have none yet."""
     refs = prof.refs(ln.character)
-    if refs:
+    near = voice_nearby(ln, lines)
+    ln.voice_at = []
+    if near is not None:
+        ln.voice, ln.voice_at = "", [near.start, near.end]
+        ln.voice_note = "same voice as their line next to it (your choice)"
+    elif refs:
         ln.voice, ln.voice_note = str(prof.root / refs[0]["file"]), "your choice"
     else:
         ln.voice, ln.voice_note = "", "own line as reference (your choice)"

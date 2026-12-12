@@ -260,14 +260,19 @@ You can:
 - set a subtitle, line, region or flagged stretch to keep, dub or song;
 - mark a song with **♪ Mark a song** (or the I and O keys);
 - give a line to another speaker, and rename or merge speakers;
-- write your own English for a line.
+- write your own English for a line;
+- **Remove** a line (Delete): nobody speaks there, neither the dub nor the original
+  voice, and the music and effects stay. **Keep original** (K) is the other choice:
+  the original voice plays;
+- dub a subtitle Ai Dub found no voice under: type its English, or press D. The
+  nearest speaker says it unless you choose another.
 
 Then press **Start dubbing**. Openings and endings marked here can apply to
 every episode of the show.
 
 Keys: Space play/pause · ←/→ seek 1 s (Shift: 5 s) · K keep · D dub · S song
 · N/P next/previous flag · I/O song start/end · C reviewed part starts here · V reviewed to here · X undo the last reviewed part · Shift+X unlock from here on · Z zoom ·
-Delete removes a region.
+Delete removes the selected line or region.
 
 **Marking parts reviewed.** As you work through a title, press **✓ Reviewed to
 here** (V). What you watched, from where you started (or the end of the last

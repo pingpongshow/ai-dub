@@ -59,6 +59,8 @@ class Line:
     check_note: str = ""              # why a reviewer should listen to this line (subtitle differs from the speech...)
     voice: str = ""                   # reference clip used
     voice_note: str = ""              # minor-speaker substitution, if any
+    voice_at: list[float] = field(default_factory=list)  # [from, to] of the original the voice is cloned from,
+                                      # when that is another line's clip (a narrator's lines in one voice)
     take: str = ""                    # chosen fitted audio file
     take_scores: dict = field(default_factory=dict)
     fit: dict = field(default_factory=dict)
