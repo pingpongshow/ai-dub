@@ -23,6 +23,7 @@ import subprocess
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,7 @@ QUOTED_RUN = 3          # this many quoted subtitles in a row may be a song's ly
 PEAK_S = 0.05
 EDGE_S = 0.3            # a region edge this far inside a dialogue subtitle cuts through it
 _building: set[str] = set()
+_STARTED = time.time()
 _lock = threading.Lock()
 
 
@@ -240,9 +242,11 @@ def join_locked(free: list[L.Line], kept: list[L.Line]) -> list[L.Line]:
 
 def media_status(work: Path) -> dict:
     f = work / "review" / "media.json"
+    here = str(work) in _building  # asked before the file is read: a build ending in between says "ready" there
     st = json.loads(f.read_text()) if f.exists() else {"state": "missing"}
-    if st.get("state") == "building" and str(work) not in _building and time.time() - st.get("updated", 0) > 900:
-        st = {"state": "missing"}  # a build cut short by a restart
+    since = st.get("updated", 0)
+    if st.get("state") == "building" and not here and (since < _STARTED or time.time() - since > 900):
+        st = {"state": "missing"}  # a build cut short by a restart: made again when the page asks
     return st
 
 
@@ -1260,11 +1264,12 @@ def build_media(work: Path, data: dict, status=lambda *a, **k: None) -> dict:
         _peaks(work)
         stems = json.loads((work / "audio" / "stems.json").read_text()) if (work / "audio" / "stems.json").exists() else {}
         group = stems.get("main") or stems.get("front") or next(iter(stems.values()), {})
-        for name, key in (("voices.m4a", "dialogue"), ("music.m4a", "mne")):
-            if group.get(key):
-                status(f"review: {name}")
-                media.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", group[key], "-ac", "2", "-c:a", "aac",
-                           "-b:a", "96k", "-movflags", "+faststart", str(d / name)])
+        status("review: voice and music tracks")
+        todo = [(name, group[key]) for name, key in (("voices.m4a", "dialogue"), ("music.m4a", "mne")) if group.get(key)]
+        with ThreadPoolExecutor(2) as pool:  # over a minute each for a film
+            list(pool.map(lambda t: media.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", t[1], "-ac", "2",
+                                               "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(d / t[0])]),
+                          todo))
         status("review: preview video")
         done = work / "verify" / "preview.mp4"  # a finished dub's check already has it
         if done.exists():

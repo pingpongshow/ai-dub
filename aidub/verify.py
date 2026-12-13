@@ -92,6 +92,10 @@ def prepare(job, rec: dict) -> dict:
     # page can open on the finished dub and dub it again with changes; the voiced takes
     # stay too, so one line can be redone; mixes and the rest go.
     kept = review.kept_names(work)
+    # Its sound tracks and waveform are made now: left to the first visit, the page sat at
+    # "Preparing the preview video" for minutes on a film marked done (A Honeymoon in Hell, Hope).
+    if kept and review.media_status(work).get("state") != "ready":
+        review.build_media(work, data, job.status)
     keep = kept | {"review", "verify", "lines"} if kept else {"verify"}  # lines: the takes, to redo a line
     for p in work.iterdir():
         if p.name not in keep:
