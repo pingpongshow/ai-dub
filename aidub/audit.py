@@ -34,7 +34,7 @@ def dub_stream(pr: media.Probe):
 
 def extract(path: Path, stream: int, out: Path) -> Path:
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(path), "-map", f"0:{stream}", "-vn", "-sn", "-dn",
-           "-ac", "1", "-ar", "16000", "-c:a", "pcm_f32le", str(out)]
+           "-af", media.ON_TIME, "-ac", "1", "-ar", "16000", "-c:a", "pcm_f32le", str(out)]
     subprocess.run(["sh", "-c", f'ulimit -v {DECODE_MEMORY_KB}; exec "$@"', "sh", *cmd], check=True, capture_output=True)
     return out
 

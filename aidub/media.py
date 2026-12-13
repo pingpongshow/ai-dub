@@ -167,6 +167,12 @@ WAV_LIMIT = 2 ** 32 - 1024  # bytes a plain WAV can hold; RF64 (same .wav name) 
 SAMPLE_BYTES = {"FLOAT": 4, "DOUBLE": 8, "PCM_16": 2, "PCM_24": 3, "PCM_32": 4}
 
 
+# A sound track can start after the picture, or have a hole in it: read as it comes, what follows
+# the missing part is early by that much (Hope's starts 15.06 s in: its dub played 15 s ahead of the
+# film). This keeps every sample at its time in the film, with silence where there is none.
+ON_TIME = "aresample=async=1:first_pts=0"
+
+
 def extract_audio(src: Path, stream_index: int, dst: Path, *, rate: int = 48000, channels: int | None = None,
                   start: float | None = None, duration: float | None = None, pan: str | None = None) -> Path:
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y"]
@@ -176,8 +182,7 @@ def extract_audio(src: Path, stream_index: int, dst: Path, *, rate: int = 48000,
     if duration:
         cmd += ["-t", f"{duration:.3f}"]
     cmd += ["-map", f"0:{stream_index}", "-vn", "-sn", "-dn"]
-    if pan:
-        cmd += ["-af", pan]
+    cmd += ["-af", f"{ON_TIME},{pan}" if pan else ON_TIME]
     if channels:
         cmd += ["-ac", str(channels)]
     cmd += ["-ar", str(rate), "-c:a", "pcm_f32le", "-rf64", "auto", str(dst)]

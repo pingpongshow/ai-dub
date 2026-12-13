@@ -1294,10 +1294,10 @@ def _link(a: Path, b: Path) -> None:
 
 def _preview(src: Path, audio_index: int, has_video: bool, out: Path) -> None:
     tmp = out.with_suffix(".tmp.mp4")
-    audio = ["-map", f"0:{audio_index}", "-c:a", "aac", "-b:a", "128k", "-ac", "2"]
+    audio = ["-map", f"0:{audio_index}", "-af", media.ON_TIME, "-c:a", "aac", "-b:a", "128k", "-ac", "2"]
     if not has_video:
         media.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=854x480:r=5",
-                   "-i", str(src), "-map", "0:v", "-map", f"1:{audio_index}", "-shortest", "-c:v", "libx264",
+                   "-i", str(src), "-map", "0:v", "-map", f"1:{audio_index}", "-af", media.ON_TIME, "-shortest", "-c:v", "libx264",
                    "-preset", "veryfast", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-movflags", "+faststart", str(tmp)])
         tmp.replace(out)
         return
