@@ -313,7 +313,7 @@ class Service:
         if j["status"] == J.DONE and (j.get("record") or {}).get("verify") == "pending" and review.can_redub(work):
             if start:
                 raise ValueError("this dub is finished: redub it with the changes instead")
-            review.save_decisions(work, {**decisions, "started": True})
+            review.save_decisions(work, {**review.newest_words(work, decisions), "started": True})
             return
         if j["status"] != J.REVIEW:
             raise ValueError("this job isn't waiting for review")
@@ -321,6 +321,15 @@ class Service:
         if start:
             self.store.requeue_front(jid)
             self._wake.set()
+
+    def review_redo(self, jid: int, changes: dict) -> dict:
+        """The Redo list, saved as it's made, also while the film is being worked on: it is only
+        a list until Redo is pressed."""
+        from . import review
+        work = self.cfg.work / f"job-{jid}"
+        if not self.store.get(jid) or not work.is_dir():
+            raise KeyError(jid)
+        return review.change_redo(work, changes)
 
     def review_lock(self, jid: int, locked: list) -> list[dict]:
         """The sections marked reviewed, saved at once (they don't wait for Save)."""
@@ -424,7 +433,9 @@ class Service:
         # The original back first: when that can't be done (a file in the way), nothing else has
         # moved yet. Setting the takes aside before it once left a second try with none to keep.
         verify.put_back(self.store, jid)
+        decisions, listed = review.with_redo(work, review.newest_words(work, decisions))
         review.save_decisions(work, {**decisions, "started": True})
+        review.change_redo(work, {k: None for k in listed})
         kept = review.keep_locked(work)
         review.keep_last_dub(work, rec.get("review_decisions"))  # lines nothing changed keep their takes
         review.reset_for_redub(work, Path(j["path"]))
@@ -443,6 +454,8 @@ class Service:
         j = self.store.get(jid)
         if not j:
             raise KeyError(jid)
+        work = self.cfg.work / f"job-{jid}"
+        decisions, _ = review.with_redo(work, review.newest_words(work, decisions))
         return review.redub_plan(self.cfg, j, self.profiles.get(j["profile"]), decisions)
 
     def redo_lines(self, jid: int, changes: dict[int, dict]) -> str:
@@ -459,7 +472,7 @@ class Service:
             raise ValueError("this dub's takes aren't kept any more: redub it from its review instead")
         if not changes:
             raise ValueError("choose the lines to redo")
-        locks = review.load_decisions(work).get("locked") or []
+        locks, asked = review.load_decisions(work).get("locked") or [], len(changes)
         if locks:
             from . import lines as L
             shut = {ln.id for ln in L.load(work / "lines.json") if review.is_locked(ln, locks)}
@@ -481,19 +494,22 @@ class Service:
                 mine["remove" if ch.get("remove") else "keep"] = True
                 continue
             mine.update({k: v for k, v in ch.items() if k in ("en", "character", "tone") and v})
-        review.save_decisions(work, {**dec, "started": True})
+        import time
+        review.save_decisions(work, {**dec, "started": True, "redone": time.time()})
         verify.put_back(self.store, jid)
         done = review.reset_for_lines(work, Path(j["path"]), changes, self.profiles.get(j["profile"]), dec.get("lines", {}),
                                       job=Job(self.cfg, jid, Path(j["path"]), None, j.get("options") or {}))
         out = sum(1 for k, ch in changes.items() if ch.get("remove") and int(k) not in done)
         kept = sum(1 for k, ch in changes.items() if ch.get("keep") and not ch.get("remove") and int(k) not in done)
+        review.change_redo(work, {k: None for k in changes})  # (only these: what else is listed waits)
         rec["verify"] = ""
         self.store.update(jid, record=rec, finished=None, progress=0)
         self.store.requeue_front(jid)
         msg = "; ".join(x for x in (
             f"voicing {len(done)} line{'s' if len(done) != 1 else ''} again" if done or not (out or kept) else "",
             f"taking {out} line{'s' if out != 1 else ''} out of the dub" if out else "",
-            f"leaving {kept} line{'s' if kept != 1 else ''} in the original" if kept else ""))
+            f"leaving {kept} line{'s' if kept != 1 else ''} in the original" if kept else "",
+            f"{asked - len(changes)} in parts marked reviewed left as they are" if asked > len(changes) else "") if x)
         self.store.update(jid, message=msg)
         self._wake.set()
         return f"the original is back; {msg}, then the dub is put together again"
@@ -536,6 +552,8 @@ class Service:
         j = self.store.get(jid)
         prof = self.profiles.get(j["profile"]) if j else None
         work = self.cfg.work / f"job-{jid}"
+        from . import review
+        out["redo"] = review.load_redo(work)
         if out.get("can_redo_lines") and prof and (work / "lines.json").exists():
             # Who speaks each line and from which voice, and every speaker with a clip to hear,
             # so a voice can be changed from the check page itself.

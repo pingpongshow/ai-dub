@@ -1090,6 +1090,7 @@ def run_check(job: Job) -> None:
             ln.fit.pop("stuck_words", None)
 
     failed = rescued = 0
+    asked = job.get("redo_rounds") or {}  # lines the user asked to hear again
     for ln in todo:
         mine, best, how = v[ln.id]
         if how == "none":  # the voice model gave nothing for it
@@ -1108,9 +1109,9 @@ def run_check(job: Job) -> None:
                 f"{UNCLEAR}: “{', '.join(mine[best].get('missed', [])) or '?'}” (heard “{mine[best].get('heard', '')}”)"
             ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
             rescued += 1
-        elif ln.en_from == "user":
-            # English the user wrote is what they asked to hear: their best take, flagged, not the
-            # original ("You've got a guest!" at 11:37 of Woman in the Dunes stayed in Japanese).
+        elif ln.en_from == "user" or str(ln.id) in asked:
+            # English the user wrote, or a line they asked to have voiced again, is what they asked
+            # to hear: its best take, flagged, not the original ("You've got a guest!" at 11:37 of Woman in the Dunes stayed in Japanese).
             ln.take, ln.fallback = best, ""
             note = f"{USER_DOUBT} (heard “{mine[best].get('heard', '')}”)"
             ln.check_note = f"{ln.check_note}; {note}" if ln.check_note else note
@@ -1380,11 +1381,14 @@ def _force_fit(job: Job, lines: list[L.Line], texts: dict[str, tuple[L.Line, str
     over = float(job.cfg.get("fit.force_overrun_s", 0.8))
     forced = 0
     for ln in lines:
-        if not (ln.kind == L.SPEECH and ln.fallback.startswith("too long") and ln.en_from == "script"):
+        if not (ln.kind == L.SPEECH and ln.fallback.startswith("too long") and ln.en_from in ("script", "user")):
             continue
         cands = [(Path(p), ln.fit.get("long_en", ln.en)) for p, sc in ln.take_scores.items() if _passes(sc, job.cfg)]
         cands += [(Path(p), t) for p, (l, t) in texts.items() if l is ln and _passes(scores.get(p, {}), job.cfg)]
         cands = [(p, t) for p, t in cands if p.exists()]
+        if not cands and ln.en_from == "user":  # your English: its clearest take, though none passed
+            best = sorted((sc.get("wer") if sc.get("wer") is not None else 9, p) for p, sc in ln.take_scores.items() if Path(p).exists())
+            cands = [(Path(p), ln.en) for _, p in best[:1]]
         if not cands:
             continue
         p, text = min(cands, key=lambda c: media.duration(c[0]))
@@ -1392,7 +1396,7 @@ def _force_fit(job: Job, lines: list[L.Line], texts: dict[str, tuple[L.Line, str
         m = media.duration(p)
         tempo = min(stretch, max(1.0, m / window))
         late = m / tempo - window
-        if late > over + rules.tolerance:
+        if late > over + rules.tolerance and ln.en_from != "user":  # (yours is said, however long)
             continue
         final = _line_dir(job, ln) / "final.wav"
         F.time_stretch(p, final, tempo)
@@ -1499,6 +1503,9 @@ def run_condense(job: Job) -> None:
                                         opts[k] = ""
                 except Exception as exc:
                     job.log(f"condense reply unusable: {exc}")
+            for ln in todo:  # the user's own English is never reworded: only new takes of it
+                if ln.en_from == "user":
+                    short.pop(ln.id, None)
             # Meaning check: a shortened line is used only if it still says the same thing.
             checks = [{"id": i, "text": by_id[i].source_text,
                        "full_english": by_id[i].fit.get("long_en", by_id[i].en),
@@ -1626,7 +1633,7 @@ def run_condense(job: Job) -> None:
     if wins:
         job.qc["condense_wins"] = wins
         job.log("condense: " + ", ".join(f"{k} {v}" for k, v in sorted(wins.items(), key=lambda x: -x[1])))
-    if script:
+    if script or any(l.en_from == "user" and l.fallback for l in lines):
         counts["forced"] = _force_fit(job, lines, seen_texts, seen_scores, rules)
     _qc_fallbacks(job, lines)
     L.save(lines, job.path("lines.json"))

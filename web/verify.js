@@ -15,7 +15,10 @@ async function pageVerify(id) {
     return;
   }
   VF = { id: Number(id), d, hear: "dub", m: -1, ab: null, ticks: new Set(store.get(`ticks.${id}`, [])),
-    redo: store.get(`redo.${id}`, {}), now: null };
+    redo: {}, now: null };
+  redoLoad(VF, d.redo);
+  const old = store.get(`redo.${id}`, {});  // a list this page kept in the browser before the server did
+  if (Object.keys(old).length) { VF.redo = { ...old, ...VF.redo }; store.set(`redo.${id}`, {}); redoSync(VF); }
   VF.tab = d.moments.some((m) => (m.group || "check") === "check") ? "check" : d.moments.some((m) => m.group === "songs") ? "songs" : "notes";
   VF.en = Object.fromEntries((d.lines || []).map(([lid, , , en]) => [lid, en]));
   VF.line = Object.fromEntries((d.lines || []).map(([lid, a, b, , who, kind]) => [lid, { a, b, who, kind }]));
@@ -261,7 +264,9 @@ function vfWire() {
 
 // Voicing lines again: mark them here (same words, or new ones), then send them all at
 // once. Each gets fresh takes; every other line keeps its voice.
-function vfRedoSave() { store.set(`redo.${VF.id}`, VF.redo); }
+function vfRedoSave() { redoSync(VF); }
+window.addEventListener("pagehide", () => { if (VF && VF.redoSaved) redoSend(VF, true); });
+window.addEventListener("hashchange", (ev) => { if (VF && VF.redoSaved && String(ev.oldURL || "").includes("#verify/")) redoSend(VF, true); });
 function vfActionHtml(lid) {
   const r = VF.redo[lid];
   if (!r) {
@@ -273,15 +278,15 @@ function vfActionHtml(lid) {
         : `<a class="button sm ghost" href="#review/${VF.id}/${lid}" title="Give the line to another speaker on the review page">Other speaker…</a>`}</div>
       ${VF.voiceOpen === lid ? vfVoicePanel(lid) : ""}`;
   }
-  if (r.remove) {
-    return `<div class="vf-marked"><span class="chip plain">✕ Removed when you press the button above: nobody speaks here</span>
+  if (r.remove || r.keep) {
+    return `<div class="vf-marked"><span class="chip plain">${r.remove ? "✕ Removed when you press the button above: nobody speaks here" : "Left in the original when you press the button above"}</span>
       <div class="row" style="gap:6px"><button class="sm ghost" data-vx="${lid}">Undo</button></div></div>`;
   }
   const as = r.character ? vfSpeakerName(r.character) : "";
-  return `<div class="vf-marked"><span class="chip dub">↻ Will be voiced again${as ? ` as ${esc(as)}` : ""}${r.other_voice ? " in the other voice" : ""}${r.en != null ? " with your words" : ""}</span>
-      ${r.en != null ? `<textarea rows="2" data-ven="${lid}" aria-label="English to voice">${esc(r.en)}</textarea>
+  return `<div class="vf-marked"><span class="chip dub">↻ Will be voiced again${as ? ` as ${esc(as)}` : ""}${r.other_voice ? " in the other voice" : ""}${r.en ? " with your words" : ""}${r.tone && r.tone !== "same" ? ` sounding ${esc(r.tone)}` : ""}</span>
+      ${r.en || (r.typed && r.en != null) ? `<textarea rows="2" data-ven="${lid}" aria-label="English to voice">${esc(r.en)}</textarea>
         <span class="small muted">Saved as you type. Sent with the others when you press “Voice them again”.</span>` : ""}
-      <div class="row" style="gap:6px">${r.en == null ? `<button class="sm ghost" data-vw="${lid}">Change words…</button>` : ""}
+      <div class="row" style="gap:6px">${!(r.en || (r.typed && r.en != null)) ? `<button class="sm ghost" data-vw="${lid}">Change words…</button>` : ""}
         <button class="sm ghost" data-vx="${lid}">Don't voice it again</button></div></div>`;
 }
 function vfSpeakerName(cid) {
@@ -336,7 +341,7 @@ function vfActions() {
   }));
   root.querySelectorAll("[data-vw]").forEach((b) => (b.onclick = (e) => {
     e.stopPropagation();
-    VF.redo[b.dataset.vw] = { en: VF.en[b.dataset.vw] || "" };
+    VF.redo[b.dataset.vw] = { ...(VF.redo[b.dataset.vw] || {}), en: VF.en[b.dataset.vw] || "", typed: true };
     vfRedoSave(); vfActions();
     const t = root.querySelector(`[data-ven="${b.dataset.vw}"]`);
     if (t) {
@@ -416,8 +421,9 @@ async function vfRedoGo() {
   const lines = {};
   for (const lid of ids) {
     if (VF.redo[lid].remove) { lines[lid] = { remove: true }; continue; }
+    if (VF.redo[lid].keep) { lines[lid] = { keep: true }; continue; }
     const en = (VF.redo[lid].en || "").trim();
-    lines[lid] = { ...(en && en !== (VF.en[lid] || "") ? { en } : {}), ...(VF.redo[lid].other_voice ? { other_voice: true } : {}),
+    lines[lid] = { ...(en ? { en } : {}), ...(VF.redo[lid].tone ? { tone: VF.redo[lid].tone } : {}), ...(VF.redo[lid].other_voice ? { other_voice: true } : {}),
       ...(VF.redo[lid].character ? { character: VF.redo[lid].character } : {}) };
   }
   const words = Object.values(lines).filter((x) => x.en).length, out = Object.values(lines).filter((x) => x.remove).length;
@@ -428,7 +434,7 @@ async function vfRedoGo() {
     + "(a few minutes), then the dub comes back here to check.")) return;
   try {
     const r = await api(`/jobs/${VF.id}/lines/redo`, { body: { lines } });
-    VF.redo = {}; vfRedoSave();
+    redoSent(VF, ids);
     toast(r.message || "Voicing again");
     location.hash = "#queue";
   } catch (e) { toast(e.message); }

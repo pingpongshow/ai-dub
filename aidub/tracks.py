@@ -167,14 +167,13 @@ def matches(info: dict, want: set[str], hide: set[str]) -> bool:
     """want: show only files with their own dialogue audio in one of these languages ("und" =
     untagged). hide: leave out files with audio in one of these, a dub Ai Dub added included.
     Commentary doesn't count either way. A file whose dialogue audio isn't tagged with a
-    language passes any `want`: it may well be in it, and the owner lost films from the add
-    window under "Japanese audio" that were Japanese but untagged (the browser marks them
-    "audio language unknown" so it's a choice)."""
+    language has a filter of its own, "Unknown" (und): shown under every language, the same
+    untagged films turned up in each of them."""
     if "error" in info:
         return not want  # unreadable: shown unless a language is required
     audio = [a for a in info.get("audio", []) if not a["commentary"]]
     own = {"und" if is_unknown(a["lang"]) else a["lang"] for a in audio if not a["aidub"]}
-    if want and not (own & want or "und" in own):
+    if want and not own & want:
         return False
     return not {"und" if is_unknown(a["lang"]) else a["lang"] for a in audio} & hide
 

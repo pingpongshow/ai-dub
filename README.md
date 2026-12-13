@@ -203,8 +203,8 @@ the results too.
 The language filter above the list does two things:
 
 - **Audio in**: shows only files with audio in that language. Files whose audio
-  doesn't say its language are shown too, marked **audio language unknown**,
-  since they may well be in it.
+  doesn't say its language are under **Unknown**, not under every language; the
+  count next to the filter says how many of those it hides.
 - **Hide if it already has audio in**: hides files that already have, for
   example, English audio. A dub Ai Dub added counts, and so does a title that's
   in the queue or already dubbed.
@@ -355,7 +355,11 @@ Check tab, or any line on the Subtitles tab or the timeline.
   used first, here and in later episodes), and their lines using the usual voice
   go on the Redo list with it.
 
-Every line you change goes on one list. **↻ Redo** at the top voices just those
+Every line you change goes on one list, saved as you type: it's still there after a
+reload, an update or on another computer, until you press Redo. English you typed is
+never reworded or shortened, and a line you asked for again is dubbed with its best
+take even when none passes the check (flagged), not left in the original.
+**↻ Redo** at the top voices just those
 lines again, each with four fresh takes; every other line keeps its voice, and the
 dub comes back to be checked.
 

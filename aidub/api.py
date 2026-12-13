@@ -360,6 +360,16 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
             bad(409, str(exc))
         return {"ok": True}
 
+    @app.put("/api/jobs/{jid}/review/redo")
+    def review_redo(jid: int, body: dict = Body(...)):
+        """{"changes": {line id: what to do with it, or null to take it off the list}}"""
+        try:
+            return {"ok": True, "redo": svc.review_redo(jid, body.get("changes") or {})}
+        except KeyError:
+            bad(404, "no such job")
+        except (ValueError, TypeError):
+            bad(400, "not a list of lines")
+
     @app.put("/api/jobs/{jid}/review/locked")
     def review_locked(jid: int, body: dict = Body(...)):
         try:

@@ -141,9 +141,9 @@ def relink(job: Job, lines: list[L.Line]) -> dict[str, str]:
         line_local = _line_locals(lines, segs)
         face_prints: dict[int, list] = defaultdict(list)
         for ln in lines:
-            p = faces.speaking_face(rows.get(ln.id, {})) if rows else None
-            if p and ln.id in line_local and line_local[ln.id] in index:
-                face_prints[index[line_local[ln.id]]].append(p)
+            face = faces.speaking_face(rows.get(ln.id, {})) if rows else None  # (not `p`: that is the pitch)
+            if face and ln.id in line_local and line_local[ln.id] in index:
+                face_prints[index[line_local[ln.id]]].append(face)
         must = face_links(keys, windows, genders, sim, face_prints)
 
     labels = speakers.link(vecs, float(cfg.get("speakers.link_threshold", 0.62)), cannot, must)

@@ -82,6 +82,54 @@ const store = {  // per-browser conveniences; the page works without them
   get(k, d) { try { const v = localStorage.getItem("aidub." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("aidub." + k, JSON.stringify(v)); } catch { /* private window */ } },
 };
+// The Redo list of a dub (the lines to voice again and the English typed for them) is kept with the
+// job on the server, saved as you type: the review and the check page show the same list, after a
+// reload, an update or on another computer too. `st` is the page's state: {id, redo, redoSaved}.
+// Only what changed is sent; until the server has it, it waits in this browser.
+const REDO_SAVE_MS = 400;
+function redoLoad(st, server) {
+  st.redoSaved = JSON.parse(JSON.stringify(server || {}));
+  st.redo = JSON.parse(JSON.stringify(server || {}));
+  const waiting = store.get(`redoUnsaved.${st.id}`, {});
+  for (const [k, v] of Object.entries(waiting)) { if (v) st.redo[k] = v; else delete st.redo[k]; }
+  if (Object.keys(waiting).length) redoSync(st);
+}
+function redoChanges(st) {
+  const out = {};
+  for (const k of new Set([...Object.keys(st.redo), ...Object.keys(st.redoSaved)])) {
+    if (JSON.stringify(st.redo[k]) !== JSON.stringify(st.redoSaved[k])) out[k] = st.redo[k] || null;
+  }
+  return out;
+}
+function redoSync(st, wait = REDO_SAVE_MS) {
+  if (!st || !st.redoSaved) return;
+  const ch = redoChanges(st);
+  store.set(`redoUnsaved.${st.id}`, ch);
+  clearTimeout(st.redoTimer);
+  if (Object.keys(ch).length) st.redoTimer = setTimeout(() => redoSend(st), wait);
+}
+async function redoSend(st, leaving = false) {
+  clearTimeout(st.redoTimer);
+  const ch = redoChanges(st);
+  if (!Object.keys(ch).length || (st.redoBusy && !leaving)) return;
+  const body = JSON.stringify({ changes: ch });
+  st.redoBusy = true;
+  try {
+    const r = await fetch(`/api/jobs/${st.id}/review/redo`, { method: "PUT", keepalive: leaving, headers: { "Content-Type": "application/json" }, body });
+    if (r.status === 404) { store.set(`redoUnsaved.${st.id}`, {}); return; }  // the job is gone
+    if (!r.ok) throw new Error(r.status);
+    for (const [k, v] of Object.entries(JSON.parse(body).changes)) { if (v) st.redoSaved[k] = v; else delete st.redoSaved[k]; }
+    st.redoBusy = false;
+    redoSync(st);  // what was typed meanwhile
+  } catch (e) { st.redoBusy = false; redoSync(st, 5000); }  // (the server is restarting: again in a moment)
+  finally { st.redoBusy = false; }
+}
+// After Redo was pressed: the lines sent are off the list, here as on the server.
+function redoSent(st, ids) {
+  clearTimeout(st.redoTimer);
+  for (const k of ids) { delete st.redo[k]; delete st.redoSaved[k]; }
+  redoSync(st);
+}
 const EVENT = { review: ["warn", "Waiting for your review"], subtitles: ["warn", "Needs subtitles"], check: ["ok", "Dubbed: ready to check"], done: ["", "Dubbed"],
   failed: ["bad", "Failed"], skipped: ["", "Skipped"] };
 async function refreshEvents() {
@@ -270,12 +318,6 @@ const langOrUnknown = (l) => (["", "und", "unknown", "unk"].includes((l || "").t
 function audioLangs(info) {
   return new Set((info.audio || []).filter((a) => !a.aidub && !a.commentary).map((a) => langOrUnknown(a.lang)));
 }
-// Shown under "Audio in" only because its audio isn't tagged: it may be in that language.
-function onlyMaybeInFilter(info) {
-  if (!info || info.error || !trackFilter.audio || trackFilter.audio === "und") return false;
-  const langs = audioLangs(info);
-  return !langs.has(trackFilter.audio) && langs.has("und");
-}
 // What "Hide if it already has audio in" looks at: a dub Ai Dub added counts, and a title in
 // the queue or already dubbed has, or is getting, English.
 function hideLangs(info) {
@@ -313,9 +355,8 @@ function passesFilter(info) {
   const had = hideLangs(info);
   if (trackFilter.hide.some((l) => had.has(l))) return false;
   if (info.error) return !trackFilter.audio;
-  // Untagged audio may be in the language asked for: shown, marked "audio language unknown".
-  const langs = audioLangs(info);
-  return !trackFilter.audio || langs.has(trackFilter.audio) || langs.has("und");
+  // (untagged audio has its own choice, "Unknown": it isn't shown under every language)
+  return !trackFilter.audio || audioLangs(info).has(trackFilter.audio);
 }
 
 function trackLine(info) {
@@ -342,13 +383,13 @@ function renderFilter() {
   if (!hasFiles && !on) { bar.hidden = true; return; }
   bar.hidden = false;
   // Languages offered: the common ones, what this folder has, and what the filter already uses.
-  const seen = new Set(["ja", "zh", "ko", "en"]);
+  const seen = new Set(["ja", "zh", "ko", "en", "und"]);
   Object.values(loadBrowser.tracks || {}).forEach((i) => i && audioLangs(i).forEach((l) => seen.add(l)));
   if (trackFilter.audio) seen.add(trackFilter.audio);
   trackFilter.hide.forEach((l) => seen.add(l));
   const order = (a, b) => (a === "und") - (b === "und") || langName(a).localeCompare(langName(b));
   const langs = [...seen].sort(order);
-  const label = (l) => (l === "und" ? "Untagged" : langName(l));
+  const label = (l) => (l === "und" ? "Unknown" : langName(l));
   bar.innerHTML = `<label class="opt">Audio in<select id="tfaudio"><option value="">Any language</option>
       ${langs.map((l) => `<option value="${esc(l)}" ${trackFilter.audio === l ? "selected" : ""}>${esc(label(l))}</option>`).join("")}</select></label>
     <span class="tfhide"><span class="small muted">Hide if it already has audio in</span>
@@ -399,7 +440,10 @@ function renderBrowser() {
   renderBrowser.visible = shown.map(([e]) => e);
   const hidden = data.entries.length - shown.length;
   const left = loadBrowser.pending;
-  if ($("#tfcount")) $("#tfcount").textContent = [hidden ? `${hidden} hidden by the filter` : "",
+  const unknown = trackFilter.audio && trackFilter.audio !== "und"
+    ? data.entries.filter((e) => !renderBrowser.visible.includes(e) && (e.dir ? ((loadBrowser.folders || {})[e.path] || []).map((v) => (tracks || {})[v]) : [info(e)])
+      .some((i) => i && !i.error && audioLangs(i).has("und"))).length : 0;
+  if ($("#tfcount")) $("#tfcount").textContent = [hidden ? `${hidden} hidden by the filter${unknown ? ` (${unknown} under “Unknown”)` : ""}` : "",
     data.more ? `${data.more} more found: add a word to narrow the search` : "",
     left ? `reading tracks: ${left} left` : ""].filter(Boolean).join(" · ");
   const keep = box.scrollTop;  // refreshes while tracks are read shouldn't jump the list
@@ -410,7 +454,7 @@ function renderBrowser() {
     : `<div class="entry ${selected.has(e.path) ? "on" : ""} ${e.queued ? "disabled" : ""}" data-i="${i}">
         <input type="checkbox" ${selected.has(e.path) ? "checked" : ""} ${e.queued ? "disabled" : ""} aria-label="Select ${esc(e.name)}">
         <span class="name">${esc(e.name)}${data.path || data.search ? trackLine(info(e)) : ""}</span>
-        <span>${onlyMaybeInFilter(info(e)) ? `<span class="tag warn" title="Its audio track doesn't say what language it is in, so it is shown in case it is ${esc(langName(trackFilter.audio))}">audio language unknown</span>` : ""}${e.queued ? `<span class="tag accent">in the queue</span>` : ""}${e.set_aside || e.dubbed ? `<span class="tag ok" title="${e.set_aside ? "Dubbed; its original is set aside next to it" : "Dubbed by Ai Dub"}">dubbed</span>` : ""}</span>
+        <span>${e.queued ? `<span class="tag accent">in the queue</span>` : ""}${e.set_aside || e.dubbed ? `<span class="tag ok" title="${e.set_aside ? "Dubbed; its original is set aside next to it" : "Dubbed by Ai Dub"}">dubbed</span>` : ""}</span>
         <span class="size">${gb(e.size)}</span></div>`).join("")
     : hidden ? `<div class="empty"><b>Nothing matches the filter</b>${hidden} here ${hidden === 1 ? "is" : "are"} hidden by the language filter.</div>`
     : data.search ? (data.searching ? `<div class="empty"><b>Searching…</b>Looking through every media folder.</div>`

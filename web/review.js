@@ -162,6 +162,7 @@ async function rvAutosave() {
   finally { if (RV) RV.autoBusy = false; }
 }
 function rvFlushSave() {
+  if (RV && RV.redoSaved) redoSend(RV, true);
   // Leaving the page: whatever isn't saved yet goes now, even as the page closes.
   if (!RV || !RV.dirty || !RV.data || !RV.data.editable) return;
   clearTimeout(RV.autoTimer);
@@ -339,7 +340,7 @@ function rvWireUnlock(box) {
 }
 function decisionsOut() {
   const regs = RV.dec.regions.slice().sort((a, b) => (a.source === "hidden" ? 0 : 1) - (b.source === "hidden" ? 0 : 1));
-  return { regions: regs, cues: RV.dec.cues, lines: RV.dec.lines, reused: RV.dec.reused || null };
+  return { regions: regs, cues: RV.dec.cues, lines: RV.dec.lines, reused: RV.dec.reused || null, redone: RV.dec.redone || 0 };
 }
 // Choices carried over from an earlier review of this file (the check page's Redo, or the file
 // added again): how many are still as they came, and Undo to clear them.
@@ -430,10 +431,11 @@ async function pageReview(id, lineId) {
     id: Number(id), data, vf: vf && vf.ready ? vf : null, dec: keep && keep.dirty ? keep.dec : rvClone(data.decisions || {}),
     dirty: keep ? keep.dirty : false, tab: keep ? keep.tab : vf && vf.ready ? "check" : "subs", sel: keep ? keep.sel : null, hear: "orig",
     search: "", spk: null, follow: true, view: keep ? keep.view : [0, Math.min(240, data.duration)], markIn: null, flag: -1,
-    redo: keep && keep.redo ? keep.redo : {},
+    redo: {},
     ticks: new Set(store.get(`ticks.${id}`, [])), m: -1, ab: null,
     locks: (data.decisions && data.decisions.locked) || [], lockFrom: keep ? keep.lockFrom : null, watched: keep ? keep.watched : null, lockUndo: keep && keep.lockUndo ? keep.lockUndo : [],
   };
+  redoLoad(RV, data.redo);
   if (RV.vf) RV.vgroup = keep && keep.vgroup || VF_TABS.map(([g]) => g).find((g) => RV.vf.moments.some((m) => m.group === g)) || "check";
   for (const k of ["regions", "cues", "lines"]) if (!RV.dec[k]) RV.dec[k] = k === "regions" ? [] : {};
   // Opened at a line (the check page's Fix): that line selected, the video just before it.
@@ -805,7 +807,7 @@ async function rvDecide(verdict, question, done) {
   if (!confirm((lost ? `${lost[0].toUpperCase() + lost.slice(1)}; they're dropped.\n\n` : "") + question)) return;
   try {
     const r = await api(`/jobs/${RV.id}/verify`, { body: { verdict } });
-    RV.redo = {}; RV.dirty = false;
+    redoSent(RV, Object.keys(RV.redo)); RV.dirty = false;
     toast(r.message || done);
     location.hash = "#queue";
   } catch (e) { toast(e.message); }
@@ -1409,6 +1411,7 @@ function voiceFrom(note) {
   return `the speaker's usual voice${mine}`;
 }
 function rvRedoButton() {
+  redoSync(RV);
   const b = $("#rvRedo");
   if (!b) return;
   const n = Object.keys(RV.redo).length;
@@ -1432,7 +1435,7 @@ async function rvRedoLines() {
     if (l.kind && l.kind !== "speech" && !RV.redo[id].en && !l.en) { mute++; continue; }  // kept, and nothing typed to say
     const ch = {};
     if (RV.redo[id].en) ch.en = RV.redo[id].en;
-    const who = (RV.dec.lines[id] || {}).character;
+    const who = RV.redo[id].character || (RV.dec.lines[id] || {}).character;
     if (who) ch.character = who;
     if (RV.redo[id].other_voice) ch.other_voice = true;
     if (RV.redo[id].tone) ch.tone = RV.redo[id].tone;
@@ -1447,7 +1450,7 @@ async function rvRedoLines() {
     + "The original goes back while it's redone; every other line keeps its voice, so this takes minutes, not a whole redub.")) return;
   try {
     const r = await api(`/jobs/${RV.id}/lines/redo`, { body: { lines: changes } });
-    RV.redo = {}; RV.dirty = false;
+    redoSent(RV, Object.keys(changes)); RV.dirty = false;
     toast(r.message || "Redoing");
     location.hash = "#queue";
   } catch (e) { toast(e.message); }

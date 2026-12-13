@@ -2,6 +2,7 @@
 chatter, speakers too short to embed, gender by vote, fewer empty characters, SenseVoice
 told the film's language, and the faster speaker linking."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -291,7 +292,8 @@ def test_a_short_window_speaker_never_joins_someone_in_its_own_window():
     assert diarize.short_speaker("2:spk2", [], locals_, vecs, labels, global_of, 0.45) == "S4"
 
 
-def test_relink_places_a_speaker_too_short_to_embed_by_pitch(tmp_path):
+@pytest.mark.parametrize("faces", [False, True])
+def test_relink_places_a_speaker_too_short_to_embed_by_pitch(tmp_path, faces):
     from aidub import config, identity
     # Window 0: a man (S1, 10-20 s, low) and a woman (S2, 30-40 s, high). Window 1: a short
     # speaker (S3, 50-51.5 s, low): the man by pitch. Window 1 also: S4 (60-61 s, high), the
@@ -303,7 +305,11 @@ def test_relink_places_a_speaker_too_short_to_embed_by_pitch(tmp_path):
     job.cfg = config.Config(config._merge(__import__("yaml").safe_load(config.DEFAULTS_FILE.read_text()), {}), None, {})
     job.path = lambda *p: tmp_path.joinpath(*p)
     job.cfg.data["speakers"]["absorb_s"] = 0
-    job.cfg.data["speakers"]["face_links"] = False
+    # With a face clearly talking too: its print once took the pitch track's name, and the film
+    # stopped here ("A Honeymoon in Hell": 'list' object has no attribute 'voiced_st').
+    job.cfg.data["speakers"]["face_links"] = faces
+    (tmp_path / "faces.json").write_text(json.dumps(
+        [{"id": i, "faces": [{"score": 1.0, "print": [float(i == 1), float(i == 2)]}]} for i in (1, 2)]))
     segs = [{"start": 10, "end": 20, "speaker": "S1", "window": 0, "local": "0:a", "emb": [1, 0, 0]},
             {"start": 30, "end": 40, "speaker": "S2", "window": 0, "local": "0:b", "emb": [0, 1, 0]},
             {"start": 50, "end": 51.5, "speaker": "S3", "window": 1, "local": "1:a"},

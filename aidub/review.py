@@ -68,10 +68,88 @@ def load_decisions(work: Path) -> dict:
     return json.loads(f.read_text()) if f.exists() else {"regions": [], "cues": {}, "lines": {}, "locked": []}
 
 
+TEXT_CHOICE = ("en", "tone", "remove", "keep")  # what a redo of lines writes into the decisions
+
+
+def newest_words(work: Path, d: dict) -> dict:
+    """The page's decisions, with the English (and tone, removed, kept) of a redo made since that
+    page was opened. A page left open sends every line's choices as it knew them, which once put
+    the English of the last redo back to what it was."""
+    saved = load_decisions(work)
+    if not saved.get("redone") or d.get("redone") == saved["redone"]:
+        return d
+    lines = {str(k): dict(v) for k, v in (d.get("lines") or {}).items() if isinstance(v, dict)}
+    for k, mine in (saved.get("lines") or {}).items():
+        theirs = lines.get(k, {})
+        both = {**{x: v for x, v in theirs.items() if x not in TEXT_CHOICE}, **{x: mine[x] for x in TEXT_CHOICE if x in mine}}
+        if both:
+            lines[k] = both
+    return {**d, "lines": lines}
+
+
+# The Redo list -------------------------------------------------------------------------------
+# Lines to voice again, with the English typed for them, until Redo is pressed. Kept with the job:
+# it was only in the open page, so a reload (or an update of Ai Dub) lost everything typed since
+# the last Redo, and the same lines were typed again and again.
+REDO = "redo.json"
+REDO_CHOICE = ("en", "character", "tone", "remove", "keep", "other_voice", "typed")
+_redo_lock = threading.Lock()
+
+
+def load_redo(work: Path) -> dict[str, dict]:
+    try:
+        d = json.loads((work / "review" / REDO).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(k): v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+
+
+def change_redo(work: Path, changes: dict) -> dict[str, dict]:
+    """Put lines on the Redo list, or take them off ({id: None}). Only what changed is sent, so
+    two open pages don't undo each other's."""
+    with _redo_lock:
+        now = load_redo(work)
+        for k, v in changes.items():
+            k = str(int(k))
+            if isinstance(v, dict):
+                now[k] = {x: v[x] for x in REDO_CHOICE if x in v}
+            else:
+                now.pop(k, None)
+        f = folder(work) / REDO
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(now, ensure_ascii=False, indent=1))
+        tmp.replace(f)
+        return now
+
+
+def with_redo(work: Path, d: dict) -> tuple[dict, list[str]]:
+    """The decisions with what the Redo list says of its lines, for a redub of the whole film, and
+    the lines taken from it. (A line only to be voiced again has nothing to add: it stays listed.)"""
+    pending = load_redo(work)
+    if not pending:
+        return d, []
+    locks = load_decisions(work).get("locked") or []
+    f = work / "lines.json"
+    shut = {str(ln.id) for ln in L.load(f) if is_locked(ln, locks)} if locks and f.exists() else set()
+    lines, used = {str(k): dict(v) for k, v in (d.get("lines") or {}).items()}, []
+    for k, ch in pending.items():
+        new = {x: ch[x] for x in (*TEXT_CHOICE, "character") if ch.get(x)}
+        if k in shut or not new:
+            continue
+        mine = lines.setdefault(k, {})
+        if any(x in new for x in ("en", "remove", "keep")):
+            for x in ("en", "remove", "keep"):
+                mine.pop(x, None)
+        mine.update(new)
+        used.append(k)
+    return {**d, "lines": lines}, used
+
+
 def save_decisions(work: Path, d: dict) -> None:
-    """`locked` (the sections marked reviewed) and `reused` (the choices carried over from an
-    earlier review of the file) are kept as they were unless `d` has its own."""
-    before = load_decisions(work) if "locked" not in d or "reused" not in d else {}
+    """`locked` (the sections marked reviewed), `reused` (the choices carried over from an earlier
+    review of the file) and `redone` (when lines were last redone) are kept as they were unless
+    `d` has its own."""
+    before = load_decisions(work)
     locks = d["locked"] if "locked" in d else before.get("locked", [])
     reused = d["reused"] if "reused" in d else before.get("reused")
     clean = {"regions": [r for r in d.get("regions", []) if isinstance(r, dict) and float(r.get("end", 0)) > float(r.get("start", 0))],
@@ -80,6 +158,8 @@ def save_decisions(work: Path, d: dict) -> None:
              "locked": clean_locks(locks), "started": bool(d.get("started")), "saved": time.time()}
     if isinstance(reused, dict) and reused:
         clean["reused"] = reused
+    if before.get("redone") or d.get("redone"):
+        clean["redone"] = max(float(before.get("redone") or 0), float(d.get("redone") or 0))
     f = folder(work) / "decisions.json"
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=1))
@@ -1036,6 +1116,13 @@ def reset_for_lines(work: Path, live: Path, changes: dict[int, dict], prof, save
             continue
         if not ch.get("character") and mine.get("character") and mine["character"] != ln.character:
             ch = {**ch, "character": mine["character"]}
+        # The English you gave it before stays the line's, whatever a redub or a shortening made of it.
+        yours = str(mine.get("en") or "").strip()
+        if yours and not ch.get("en"):
+            if yours == ln.en:
+                ln.en_from = "user"
+            elif yours not in ln.en:  # (a line joined to its neighbour has yours and the other's)
+                ch = {**ch, "en": yours}
         if ln.kind != L.SPEECH and not (ch.get("en") or "").strip() and not ln.en:
             continue  # nothing to say: it stays as it was
         if ch.get("en"):
@@ -1124,7 +1211,7 @@ def view(cfg, row: dict, prof) -> dict:
                        **({"missing": True} if ln.id in empty else {})}
                       for ln in shown],
             "regions": regions(lines, duration), "flags": flags, "speakers": speakers,
-            "decisions": load_decisions(work), "media": media_status(work),
+            "decisions": load_decisions(work), "redo": load_redo(work), "media": media_status(work),
             "rules": (prof.data.get("rules") or {}) if prof else {}}
 
 

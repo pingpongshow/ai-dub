@@ -74,17 +74,19 @@ def test_subtitles_that_dont_follow_the_speech_still_ask_with_review_off(cfg, me
 
 
 # Untagged audio ----------------------------------------------------------------------------
-def test_untagged_audio_passes_any_language_filter():
+def test_untagged_audio_has_its_own_filter():
     def info(*langs):
         return {"audio": [{"lang": x, "aidub": False, "commentary": False} for x in langs]}
     for unknown in ("", "und", "unknown"):
-        assert tracks.matches(info(unknown), {"ja"}, set())
+        assert not tracks.matches(info(unknown), {"ja"}, set())
+        assert tracks.matches(info(unknown), {"und"}, set())
         assert not tracks.matches(info(unknown), set(), {"und"})  # unless untagged is hidden
-    assert not tracks.matches(info("ko"), {"ja"}, set())
+    assert not tracks.matches(info("ko"), {"ja"}, set()) and not tracks.matches(info("ja"), {"und"}, set())
+    assert tracks.matches(info("", "ja"), {"ja"}, set()) and tracks.matches(info("", "ja"), {"und"}, set())
     assert not tracks.matches(info("", "en"), {"ja"}, {"en"})  # hiding still wins
 
 
-def test_add_all_keeps_untagged_films_under_japanese_audio(client, media_root, tmp_path):
+def test_add_all_takes_untagged_films_under_unknown_only(client, media_root, tmp_path):
     c, _ = client
     show = media_root / "Mixed"
     show.mkdir()
@@ -96,8 +98,10 @@ def test_add_all_keeps_untagged_films_under_japanese_audio(client, media_root, t
     files = c.get("/api/browse/tracks", params={"path": str(show)}).json()["files"]
     assert [a["lang"] for a in files[str(untagged)]["audio"]] == [""]
     r = c.get("/api/expand", params={"path": str(show), "audio": "ja"}).json()
-    assert [f["name"] for f in r["files"]] == ["Mixed - S01E01.mkv", "Mixed - S01E02.mkv"] and r["filtered"] == 0
-    assert c.get("/api/expand", params={"path": str(show), "audio": "ko"}).json()["filtered"] == 1
+    assert [f["name"] for f in r["files"]] == ["Mixed - S01E01.mkv"] and r["filtered"] == 1
+    r = c.get("/api/expand", params={"path": str(show), "audio": "und"}).json()
+    assert [f["name"] for f in r["files"]] == ["Mixed - S01E02.mkv"]
+    assert c.get("/api/expand", params={"path": str(show), "audio": "ko"}).json()["filtered"] == 2
 
 
 # Search ------------------------------------------------------------------------------------

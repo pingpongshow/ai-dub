@@ -48,6 +48,7 @@ def test_a_line_taken_out_keeps_the_original_and_the_dub_is_mixed_again(client, 
     res = c.post(f"/api/jobs/{jid}/lines/redo", json={"lines": {str(one["id"]): {"remove": True}}})
     assert res.status_code == 200, res.text
     assert "taking 1 line out of the dub" in res.json()["message"]
+    assert "; ," not in res.json()["message"]
     state = json.loads((work / "state.json").read_text())
     assert "mix" not in state["done"] and str(one["id"]) not in state["data"].get("redo_rounds", {})
     svc.run_one(svc.store.next_queued())
