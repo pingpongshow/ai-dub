@@ -2453,6 +2453,49 @@ def test_house_describe_and_mode(tmp_path):
     assert house.mode(job) == "clone"          # a job's own choice wins over the show's
 
 
+def test_a_dubbed_film_keeps_its_voices_when_the_setting_changes(tmp_path):
+    """Lines redone after the setting was changed are in the voices the rest of the film has."""
+    from aidub import config, house
+
+    class P:
+        settings = {}
+
+    def job(state, lines=None):
+        j = _Job(tmp_path, state, cfg=config.Config(
+            config._merge(__import__("yaml").safe_load(config.DEFAULTS_FILE.read_text()), {}), tmp_path / "config.yaml", {}))
+        j.profile = P()
+        if lines is not None:
+            L.save(lines, tmp_path / "lines.json")
+        return j
+
+    def setting(m):
+        job({}).cfg.save_overrides({"voice": {"mode": m}})
+
+    def said(note):
+        return [L.Line(1, 0.0, 1.0, kind=L.SPEECH, en="Hello.", voice_note=note)]
+
+    new = job({house.VOICED_AS: ""})
+    assert house.mode(new) == "clone"
+    setting("house")
+    assert house.mode(new) == "house"                 # the Settings page's choice, without a restart
+    assert house.settle(new, []) == "house"
+    setting("clone")
+    assert house.mode(new) == "house"                 # voiced: it stays as it is
+    P.settings = {"voice": "clone"}
+    assert house.mode(new) == "house"
+    new.set(house.VOICED_AS, "")                      # run again from the voice bank: chosen anew
+    assert house.mode(new) == "clone"
+    P.settings = {}
+    # Dubs made before this was kept: their lines say how they were voiced.
+    setting("house")
+    assert house.mode(job({"tts_caps": {"x": 1}}, said("own line as reference"))) == "clone"
+    setting("clone")
+    assert house.mode(job({"tts_caps": {"x": 1}}, said("house voice for Ana"))) == "house"
+    # Changed to the actors' own while it waited for its review.
+    waiting = said("house voice")
+    assert house.settle(job({house.VOICED_AS: ""}), waiting) == "clone" and waiting[0].voice_note == ""
+
+
 def test_a_line_with_no_speaker_is_voiced_in_the_gender_it_sounds():
     import numpy as np
     from aidub import house

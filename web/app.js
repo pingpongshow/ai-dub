@@ -1231,6 +1231,12 @@ async function pageSettings() {
   main.innerHTML = `<div class="page-head"><div class="grow"><h1>Settings</h1><p>Changes are saved to config.yaml in the app data folder.
       Models are installed and chosen on the <a href="#models">Models</a> page.</p></div></div>
     <div class="section-head"><h2>Dubbing</h2><span class="faint small">How every episode is dubbed unless its show or the episode says otherwise</span></div>
+    <div class="panel"><h3>Dub voices</h3>
+      <p class="small muted">The actors' own: each actor's voice is cloned from the film. House voices: each character gets a voice of Ai Dub's own,
+        made to match their gender, age, pitch and manner, and nothing of the actor is copied. Each show (on its page) and each title (when you add it)
+        can choose differently. A film already dubbed keeps the voices it has, also for lines you redo; add it again with Redo to change them.</p>
+      <div class="row" style="margin-top:10px"><select id="voiceMode" aria-label="Dub voices"><option value="clone">The actors' own voices, cloned from the film</option>
+        <option value="house">House voices, designed to suit each character</option></select></div></div>
     <div class="panel"><h3>Review before dubbing</h3>
       <p class="small muted">Off: films are dubbed straight through, and checked on their review page once dubbed. A film without English
         subtitles still waits to ask whether to dub it from the speech. An episode can instead stop once Ai Dub has worked out its songs and speakers,
@@ -1264,6 +1270,14 @@ async function pageSettings() {
       </div></div>
     <div class="section-head"><h2>Advanced</h2></div>
     <div class="panel"><details><summary>Effective configuration (everything, after config.yaml and secrets)</summary><pre>${esc(JSON.stringify(s.effective, null, 1))}</pre></details></div>`;
+  const own = (s.overrides || {}).voice || {}, voiceNow = own.mode || (s.effective.voice || {}).mode || "clone";
+  $("#voiceMode").value = voiceNow;
+  $("#voiceMode").onchange = async () => {
+    const o = s.overrides || {}, was = o.voice;
+    o.voice = { ...(o.voice || {}), mode: $("#voiceMode").value };
+    try { await api("/settings", { body: { overrides: o } }); toast("Saved: used for every film dubbed from now on"); }
+    catch (e) { if (was) o.voice = was; else delete o.voice; $("#voiceMode").value = (was || {}).mode || voiceNow; fail(e); }
+  };
   $("#revMode").value = (s.effective.review || {}).mode || "off";
   $("#revMode").onchange = async () => {
     const o = s.overrides || {};

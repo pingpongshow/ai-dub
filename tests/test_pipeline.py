@@ -306,6 +306,19 @@ def test_house_voices_replace_the_actors(cfg, media_root):
     assert job["record"]["qc"]["house_voices"]["designed_now"] == 2
     # Spoken by the model that designed them, not the cloning model.
     assert job["record"]["models"]["voice"] == cfg.get("stages.house_speak.model")
+    # The setting is changed, then a line is redone: it's still in the film's house voice.
+    prof.settings["voice"] = "clone"
+    prof.save()
+    svc.store.update(job["id"], options={k: v for k, v in job["options"].items() if k != "voice"})
+    work = cfg.work / f"job-{job['id']}"
+    lid = next(ln.id for ln in L.load(work / "lines.json") if ln.dubbed and ln.en)
+    svc.redo_lines(job["id"], {lid: {"en": "Something else."}})
+    svc.run_one(svc.store.next_queued())
+    again = svc.store.get(job["id"])
+    assert again["status"] == J.DONE, again["message"]
+    ln = next(x for x in L.load(work / "lines.json") if x.id == lid)
+    assert ln.en == "Something else." and ln.voice_note.startswith("house voice for")
+    assert again["record"]["models"]["voice"] == cfg.get("stages.house_speak.model")
     # A second episode keeps the same voices.
     ep2 = synth.episode(show / "House Show - S01E02.mkv")
     job2 = run_service_job(svc, ep2, voice="house")

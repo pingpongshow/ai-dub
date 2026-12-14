@@ -87,7 +87,7 @@ that would make the next one late is sped up a little first.
 
 ### How the English is voiced and mixed
 
-- **Whose voice.** Two ways, chosen per show (Shows → Settings) or in `voice.mode`:
+- **Whose voice.** Two ways, chosen on the Settings page, per show (Shows → Settings) or per title:
   the actors' own voices, cloned from the film (the default), or **house voices**:
   each character gets a voice of Ai Dub's own, designed to suit them from what the
   original tells (gender, age range, pitch, pace, loudness, liveliness, usual mood)
@@ -394,7 +394,7 @@ To turn the check off, see [`verify.enabled`](docs/configuration.md#settings-wor
   restore or delete them. An original whose dub you haven't checked yet says
   so.
 - **Models**: install, reinstall and view logs per model.
-- **Settings**: review mode, Bazarr, keys, and the effective configuration.
+- **Settings**: dub voices, review mode, Bazarr, keys, and the effective configuration.
 - **🔔**: what finished, failed or is waiting for you.
 
 ## Development

@@ -27,7 +27,8 @@ On first start, the container copies
 section, ready to edit.
 
 **Restart the container after any change**, whether you edited the file or
-used the Settings page. Settings are read when Ai Dub starts.
+used the Settings page. Settings are read when Ai Dub starts
+(Dub voices and Pronunciation, on the Settings page, apply without one).
 
 If `config.yaml` can't be used, Ai Dub refuses to start, and the container
 log names the problem. This happens when the file isn't valid YAML, or when a
@@ -144,7 +145,7 @@ Edit these from the **Shows** page rather than by hand.
 
 | Setting | Where | Choices |
 |---|---|---|
-| Dub voices | Shows → Settings → Voices | The actors' own voices, cloned from the film (`clone`), or house voices designed to suit each character (`house`). Default: `voice.mode`. A title can also be given its own choice when you add it (Add → Dub voices). |
+| Dub voices | Shows → Settings → Voices | The actors' own voices, cloned from the film (`clone`), or house voices designed to suit each character (`house`). Default: the Settings page's choice (`voice.mode`). A title can also be given its own choice when you add it (Add → Dub voices). A film already dubbed keeps its voices, also for lines you redo: add it again with Redo, or run it again from Voice bank or before, to change them. |
 | Honorifics | Shows → Settings | Keep (-san, -kun…) or drop. Applies to lines translated from speech; lines dubbed from English subtitles keep the subtitle's wording. |
 | Style | Shows → Settings | Natural English, or close to the original |
 | Review before dubbing | Shows → Settings → Show rules | The default (Off), Off, When unsure or Always |
@@ -165,7 +166,7 @@ ones you're most likely to want are below.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `voice.mode` | `clone` | `clone`: each actor's own voice, cloned from the film. `house`: a voice of Ai Dub's own for each character, designed from what the original says about them (gender, age range, pitch, pace, loudness, liveliness, usual mood) and kept for every episode and spoken by the same model that designed it (see `voice.house.speaker`). Needs the house-voice model (Models page). Per show on its Settings tab. |
+| `voice.mode` | `clone` | `clone`: each actor's own voice, cloned from the film. `house`: a voice of Ai Dub's own for each character, designed from what the original says about them (gender, age range, pitch, pace, loudness, liveliness, usual mood) and kept for every episode and spoken by the same model that designed it (see `voice.house.speaker`). Needs the house-voice model (Models page). On the Settings page (no restart needed), and per show on its Settings tab. |
 | `voice.house.speaker` | `drama3` | Which model speaks house voices. `drama3`: Fish Audio Drama 3, with each line's emotion as a direction ([angry], [excited], [sad]); chosen by ear, but on a 32 GB card about half its experts stay in RAM (`stages.house_drama3.offload_layers`) and it runs at about a quarter of real time, hours a film. `qwen`: Qwen3-TTS, which designed them; clean, one steady voice per character, about 60 times real time, no emotion. `indextts`: the voice-cloning model, which carries the original line's emotion (`voice.house.emo_alpha`) and fits each line's length, but sounded more robotic. Only indextts has duration control: long lines are sped up afterwards. If the chosen model isn't installed, the next one speaks |
 | `stages.recognize_ja` | Haas-ja-v1.0 | Japanese: the words come from this model (on Woman in the Dunes they matched the English subtitles' meaning more often than Qwen3-ASR's: closer on 33 % of lines, further on 12 %), timed by Qwen3's aligner. `enabled: false`, or the model not installed: Qwen3-ASR's words |
 | `voice.house.design_min_s` | `10` | Characters with less speech than this get one of the generic voices of their gender and age range instead of one designed for them |

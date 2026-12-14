@@ -684,6 +684,7 @@ def move_by_pitch(job: Job, prof: Profile, lines: list[L.Line]) -> int:
 def run(job: Job) -> None:
     prof: Profile = job.profile
     lines = L.load(job.path("lines.json"))
+    job.set(house.VOICED_AS, "")  # (run again from here or before: the voices are chosen anew)
     identity.relink(job, lines)
     voices = line_voices(job, lines)
     mapping = link_characters(job, prof, lines, voices)

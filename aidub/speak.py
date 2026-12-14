@@ -663,7 +663,7 @@ def run_speak(job: Job) -> None:
     dlg, sr = media.read_wav(job.path("audio", "dialogue.wav"), mono=True)
     if voiced.retime(job, lines):  # times far too short for the words: the voice's own
         L.save(lines, job.path("lines.json"))
-    if house.mode(job) == "house":
+    if house.settle(job, lines) == "house":
         house.cast(job, lines)  # every line in its character's designed voice, never the actor's
         L.save(lines, job.path("lines.json"))
     with _voices(job) as w:

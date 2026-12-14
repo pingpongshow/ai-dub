@@ -158,6 +158,16 @@ def test_paths_and_settings_stay_safe(client, cfg, media_root, tmp_path):
     assert c.post("/api/settings", json={"overrides": {"paths": None, "fit": 3}}).status_code == 400
 
 
+def test_dub_voices_are_chosen_in_settings(client):
+    c, svc = client
+    svc.profiles.get_or_create("some-show").save()
+    assert c.get("/api/profiles/some-show").json()["default_voice"] == "clone"
+    o = c.get("/api/settings").json()["overrides"]
+    assert c.post("/api/settings", json={"overrides": {**o, "voice": {"mode": "house"}}}).status_code == 200
+    assert c.get("/api/settings").json()["overrides"]["voice"]["mode"] == "house"
+    assert c.get("/api/profiles/some-show").json()["default_voice"] == "house"   # at once, no restart
+
+
 def test_review_pauses_shows_and_applies_choices(client, cfg, media_root):
     from aidub import jobs as J
     c, svc = client

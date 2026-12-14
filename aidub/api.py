@@ -23,6 +23,7 @@ from . import __version__, gpu, media, originals, workers
 from . import jobs as J
 from . import tracks as tracks_mod
 from .config import Config, check_shape
+from .house import default_mode
 from .models import Installer
 from .pipeline import STEP_NAMES, TITLES
 from .service import Service
@@ -515,7 +516,7 @@ def create_app(cfg: Config, service: Service | None = None) -> FastAPI:
                           "clean_seconds": round(p.clean_seconds(cid), 1)})
         chars.sort(key=lambda c: -c["clean_seconds"])
         return {"slug": p.slug, "name": p.name, "settings": p.settings, "glossary": p.glossary,
-                "default_voice": cfg.get("voice.mode", "clone"),
+                "default_voice": default_mode(cfg),
                 "characters": chars, "episodes": p.data.get("episodes", []), "size": p.size()}
 
     @app.get("/api/profiles/{slug}/episodes")

@@ -59,13 +59,51 @@ EMOTION_WORDS = {"HAPPY": "cheerful", "ANGRY": "angry", "SAD": "sad", "FEARFUL":
                  "DISGUSTED": "scornful", "SURPRISED": "excitable"}
 
 
-def mode(job: Job) -> str:
-    """clone (the actor's own voice) or house (a designed voice), per job, show or config."""
-    settings = job.profile.settings if job.profile else {}
-    for m in (job.options.get("voice"), settings.get("voice"), job.cfg.get("voice.mode", "clone")):
+VOICED_AS = "voice_mode"  # in a job's data: how its dub is voiced, kept for every later redo ("": not voiced yet)
+
+
+def default_mode(cfg) -> str:
+    """The Settings page's choice, as saved now: no restart needed."""
+    try:
+        own = (cfg.user_overrides().get("voice") or {}).get("mode")
+    except Exception:  # (a settings file being written, or a job without one)
+        own = None
+    for m in (own, cfg.get("voice.mode")):
         if m in MODES:
             return m
     return "clone"
+
+
+def mode(job: Job) -> str:
+    """clone (the actor's own voice) or house (a designed voice), per job, show or config. A film
+    already voiced stays as it is: a few lines redone after the setting was changed would
+    otherwise be in other voices than the rest of it."""
+    settings = job.profile.settings if job.profile else {}
+    for m in (job.options.get("voice"), _voiced_as(job), settings.get("voice")):
+        if m in MODES:
+            return m
+    return default_mode(job.cfg)
+
+
+def _voiced_as(job: Job) -> str:
+    was = job.get(VOICED_AS)
+    if was is not None or not job.get("tts_caps"):
+        return was or ""
+    # Voiced before this was kept: its lines say.
+    f = job.work / "lines.json"
+    notes = [ln.voice_note for ln in L.load(f) if ln.kind == L.SPEECH and ln.en] if f.exists() else []
+    return ("house" if any(n.startswith("house voice") for n in notes) else "clone") if notes else ""
+
+
+def settle(job: Job, lines: list[L.Line]) -> str:
+    """How this dub is voiced, from here on."""
+    m = mode(job)
+    job.set(VOICED_AS, m)
+    if m == "clone":  # (chosen while the job waited for its review, after the voice bank marked the lines)
+        for ln in lines:
+            if ln.voice_note == "house voice":
+                ln.voice_note = ""
+    return m
 
 
 # Traits -----------------------------------------------------------------------------------------
