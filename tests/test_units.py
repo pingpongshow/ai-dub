@@ -2601,3 +2601,31 @@ def test_a_tone_chosen_on_the_review_page():
     assert review.set_tone(ln, "Sad") and ln.tone == "sad"
     assert not review.set_tone(ln, "shouty") and ln.tone == "sad"
     assert review.set_tone(ln, "same") and ln.tone == ""  # back to the original's delivery
+
+
+def test_sign_in_capitals_is_not_a_speaker(tmp_path):
+    # Hope: "REPORT SPIES: CALL 113" (a sign) above "Well, shit." named a speaker "Report Spies"
+    # and put "CALL 113" into the dubbed line.
+    srt = tmp_path / "a.srt"
+    cues = ["Where are you going?", "REPORT SPIES: CALL 113\nWell, shit.", "WARNING: WILD ANIMALS /\nMINES IN AREA / REPORT SPIES",
+            "JOHN: We have to go.", "NO!", "- GET DOWN!\n- Why?", "I told you so.", "Fine. Go.", "[DOOR SLAMS]"]
+    cues += [f"Line number {i} of the talk." for i in range(12)]
+    srt.write_text("\n".join(f"{i + 1}\n00:00:{i * 3:02d},000 --> 00:00:{i * 3 + 2:02d},000\n{t}\n" for i, t in enumerate(cues)))
+    got = clean.load(srt)
+    assert (got[1].text, got[1].name, got[1].kind) == ("Well, shit.", "", DIALOGUE)
+    assert (got[2].text, got[2].name, got[2].kind) == ("", "", SIGN)
+    assert (got[3].text, got[3].name) == ("We have to go.", "John")
+    assert got[4].text == "NO!"  # one shouted word is still said
+    assert not clean.is_caps("OK, OK.") and not clean.is_caps("NO WAY!") and clean.is_caps("ONE HEART")
+    assert [c.text for c in got[5:7]] == ["GET DOWN!", "Why?"]  # a shouted turn of a conversation too
+    assert clean.clean_text("JOHN: NO!")[:2] == ("NO!", "John")
+    assert clean.clean_text("WARNING: WILD ANIMALS")[1] == ""
+
+
+def test_a_file_all_in_capitals_keeps_its_dialogue(tmp_path):
+    srt = tmp_path / "a.srt"
+    cues = ["WHERE ARE YOU GOING?", "JOHN: WE HAVE TO GO.", "I TOLD YOU SO."]
+    srt.write_text("\n".join(f"{i + 1}\n00:00:{i * 3:02d},000 --> 00:00:{i * 3 + 2:02d},000\n{t}\n" for i, t in enumerate(cues)))
+    got = clean.load(srt)
+    assert [c.kind for c in got] == [DIALOGUE] * 3
+    assert got[0].text == "WHERE ARE YOU GOING?"

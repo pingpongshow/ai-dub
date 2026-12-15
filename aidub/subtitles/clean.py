@@ -72,6 +72,7 @@ def load(path: str | Path, fmt: str | None = None, habits: dict | None = None) -
     subs = pysubs2.SSAFile.from_string(decode(Path(path).read_bytes()), format_=fmt)
     is_ass = subs.format in ("ass", "ssa") or str(path).lower().endswith((".ass", ".ssa"))
     out = []
+    turns: set[int] = set()  # cues split from a conversation: a shouted turn in capitals is still said
     for ev in subs.events:
         if ev.is_comment or ev.end <= ev.start:
             continue
@@ -79,7 +80,7 @@ def load(path: str | Path, fmt: str | None = None, habits: dict | None = None) -
         kind = DIALOGUE
         italic = False
         if not is_ass:
-            raw = spoken_rows(raw)
+            raw = without_signs(spoken_rows(raw))
             rows = italic_rows(raw)
             italic = bool(rows) and all(i for _, i in rows)
         if is_ass:
@@ -100,6 +101,7 @@ def load(path: str | Path, fmt: str | None = None, habits: dict | None = None) -
                 text, name, k2 = clean_text(p, habits)
                 out.append(Cue(start=round(t, 3), end=round(t + d, 3), text=text if k2 == DIALOGUE else "",
                                raw=p, name=name, style=ev.style or "", kind=k2))
+                turns.add(id(out[-1]))
                 t += d
             continue
         text, name, k2 = clean_text(raw, habits)
@@ -116,6 +118,13 @@ def load(path: str | Path, fmt: str | None = None, habits: dict | None = None) -
     out = [c for i, c in enumerate(out)
            if not (c.end - c.start <= FLASH_S and 0 < i < len(out) - 1 and rows(c)
                    and rows(c) <= rows(out[i - 1]) | rows(out[i + 1]))]
+    # A subtitle all in capitals, in a file written in ordinary case, is an on-screen sign
+    # ("WARNING: WILD ANIMALS / MINES IN AREA / REPORT SPIES"), not dialogue.
+    said = [c for c in out if c.kind == DIALOGUE and len(LETTERS.findall(c.raw)) >= 4]
+    if said and sum(1 for c in said if not is_caps(c.raw)) / len(said) >= MIXED_CASE_SHARE:
+        for c in said:
+            if is_caps(c.raw) and id(c) not in turns:
+                c.kind, c.text, c.name = SIGN, "", ""
     # A bare name shown among credits or over a song (opening titles) is a credit too.
     last = None
     for c in out:
@@ -151,6 +160,32 @@ def spoken_rows(raw: str) -> str:
     if any(i for _, i in rows) and not all(i for _, i in rows):
         return "\\N".join(r for r, i in rows if not i)
     return raw
+
+
+LETTERS = re.compile(r"[^\W\d_]")
+MIXED_CASE_SHARE = 0.8
+
+
+def is_caps(text: str) -> bool:
+    """Written all in capitals, two words of three letters or more ("REPORT SPIES: CALL 113";
+    not "OK, OK." or "NO WAY!", which are said)."""
+    t = re.sub(r"<[^>]+>", "", ASS_TAG.sub("", text))
+    letters = LETTERS.findall(t)
+    return (len(letters) >= 4 and len(re.findall(r"[^\W\d_]{3,}", t)) >= 2
+            and all(ch.isupper() for ch in letters if ch.isupper() or ch.islower())
+            and any(ch.isupper() for ch in letters))
+
+
+def without_signs(raw: str) -> str:
+    """A plain-text subtitle showing a sign above the line said under it ("REPORT SPIES: CALL 113\\N
+    Well, shit."): the sign's row, all in capitals beside a row in ordinary case, is left out, so
+    its words aren't dubbed and "REPORT SPIES:" isn't taken for the speaker's name. (Hope.)"""
+    rows = re.split(r"\\N|\n", raw)
+    plain = [r for r in rows if LETTERS.search(r) and not is_caps(r)]
+    if not plain or len(plain) == len([r for r in rows if r.strip()]):
+        return raw
+    keep = [r for r in rows if not (is_caps(r) and not DASH_TURN.match(re.sub(r"<[^>]+>", "", ASS_TAG.sub("", r))))]
+    return "\\N".join(keep) if any(r.strip() for r in keep) else raw
 
 
 DASH_TURN = re.compile(r"^\s*[-–—‐]\s*")
@@ -228,6 +263,8 @@ def clean_text(raw: str, habits: dict | None = None) -> tuple[str, str, str]:
     t = HI_BRACKETS.sub(" ", t)
     t = re.sub(r"(?<=\w)\*+|\*+(?=\w)", "", t)  # footnote marks ("Tonjiru*"); the note itself is in brackets
     m = SPEAKER_LABEL.match(t)
+    if m and m.group(1) and is_caps(t[m.end():]):
+        m = None  # "WARNING: WILD ANIMALS": a sign in capitals, not a speaker's name
     if m:
         label = m.group(1) or m.group(2)
         name = name or (label.title() if m.group(1) else label)
