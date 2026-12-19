@@ -21,7 +21,8 @@ Ai Dub loads one model at a time. The free video memory each step waits for
 | Everything else | 2–4 GB |
 
 On a card with less than about 28 GB, the built-in translation model won't
-fit. Point translation at an OpenAI-compatible server you run elsewhere
+fit. Use a smaller model on the card ([settings for a 10–12 GB card](configuration.md#a-1012-gb-card-rtx-3080),
+tested on an RTX 3080), or point translation at an OpenAI-compatible server you run elsewhere
 instead (`llm_endpoint`, see [Configuration](configuration.md#translation-on-another-machine)).
 By the numbers above, every other step needs 10 GB or less, but only the
 32 GB setup has been tested.

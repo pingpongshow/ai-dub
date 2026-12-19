@@ -11,6 +11,9 @@ fi
 # Some libraries look the running user up by uid; give PUID/PGID names.
 if ! getent group "$PGID" >/dev/null; then echo "aidub:x:$PGID:" >> /etc/group; fi
 if ! getent passwd "$PUID" >/dev/null; then echo "aidub:x:$PUID:$PGID:Ai Dub:/config/home:/bin/bash" >> /etc/passwd; fi
+# The NVIDIA driver's libraries are mounted in at start. Some container runtimes (ArkNAS) don't
+# refresh the library index after, so torch's compiler (vLLM, translation) couldn't find libcuda.
+if [ "$(id -u)" = "0" ]; then ldconfig 2>/dev/null || true; fi
 for d in /config /config/home /models /work; do
   chown "$PUID:$PGID" "$d" 2>/dev/null || true
 done

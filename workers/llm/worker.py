@@ -39,9 +39,11 @@ def load(args):
     # On the RTX 5090 (sm_120) vLLM 0.32's FlashInfer FP4 GEMM and XQA attention
     # paths aren't usable (unsupported arch / need nvcc), so default to Marlin for
     # the 4-bit layers and Triton for attention. Both are configurable.
-    kw = dict(model=name, gpu_memory_utilization=_utilization(float(args.get("gpu_memory_utilization", 0.80))),
+    kw = dict(model=name, gpu_memory_utilization=_utilization(float(args.get("gpu_memory_utilization", 0.80)),
+                                                     float(args.get("memory_reserve_gib", 1.5))),
               max_model_len=int(args.get("max_model_len", 16384)), max_num_seqs=int(args.get("max_num_seqs", 8)),
-              enforce_eager=bool(args.get("enforce_eager", True)), kv_cache_dtype="fp8", trust_remote_code=False,
+              enforce_eager=bool(args.get("enforce_eager", True)), kv_cache_dtype=args.get("kv_cache_dtype", "fp8"),
+              trust_remote_code=False,
               kernel_config={"linear_backend": args.get("linear_backend", "marlin")},
               attention_config={"backend": args.get("attention_backend", "TRITON_ATTN")})
     if args.get("language_model_only", True):

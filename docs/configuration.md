@@ -278,6 +278,30 @@ After changing a model, use **Models → Reinstall** to download it. A job never
 falls back to another model: a missing one stops it with an error that says
 which.
 
+### A 10–12 GB card (RTX 3080)
+
+The 27B translation model needs about 26 GB. On a smaller card, a 4-bit 8B model runs on
+the card itself, with a shorter context and the standard cache format (cards older than
+the RTX 40 series can't use the FP8 cache). The English is noticeably plainer than the
+27B's. Tested on an RTX 3080 (10 GB): it loads in about 20 s and reads the longest
+requests (a part of the whole-film brief) in under a minute.
+
+```yaml
+stages:
+  translate: { model: Qwen/Qwen3-8B-AWQ, max_model_len: 12288, max_num_seqs: 4,
+               kv_cache_dtype: auto, memory_reserve_gib: 1.0 }
+speak:
+  processes: 1
+  check_batch: 16
+gpu:
+  min_free_mb: { translate: 8500, speak: 8500 }
+```
+
+`kv_cache_dtype` is the context cache's format (`fp8`, the default, needs an RTX 40 series
+or newer; `auto` is the model's own). `memory_reserve_gib` is the video memory left free
+for the engine's own use when the card is shared (default 1.5). House voices in Drama 3
+(~28 GB) don't fit; use the actors' own voices, or `voice.house.speaker: qwen`.
+
 ### Translation on another machine
 
 If your GPU is too small for the translation model, or you already run a
